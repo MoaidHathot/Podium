@@ -1034,6 +1034,40 @@ public sealed class ServingTests(PodiumWebFactory app)
     }
 
     [Fact]
+    public async Task Slide_previews_are_served_to_presenters_only_and_never_from_the_external_origin()
+    {
+        var deck = await app.SeedDeckAsync("previews-deck", Visibility.Public);
+        app.Artifacts.PutSiteFile(deck.Slug, deck.CurrentBuildId!, "002.jpg", [0xFF, 0xD8, 0xFF, 0xD9], "image/jpeg", variant: "previews");
+        var path = $"/d/{deck.Slug}/_podium/previews/2.jpg";
+
+        // The room sees a public deck's slides, but the remote's previews stay with the people who may present it.
+        Assert.Equal(HttpStatusCode.NotFound, (await app.Client().GetAsync(path)).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await (await app.GuestClientAsync(777101)).GetAsync(path)).StatusCode);
+
+        var owner = await app.OwnerClientAsync();
+        var preview = await owner.GetAsync(path);
+        Assert.Equal(HttpStatusCode.OK, preview.StatusCode);
+        Assert.Equal("image/jpeg", preview.Content.Headers.ContentType!.MediaType);
+        Assert.Equal("nosniff", preview.Headers.GetValues("X-Content-Type-Options").Single());
+        Assert.Contains("private", preview.Headers.CacheControl!.ToString());
+        // Slides without a preview (an older build, a failed capture) are simply missing; the remote keeps the sheet tile.
+        Assert.Equal(HttpStatusCode.NotFound, (await owner.GetAsync($"/d/{deck.Slug}/_podium/previews/3.jpg")).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await owner.GetAsync($"/d/{deck.Slug}/_podium/previews/0.jpg")).StatusCode);
+
+        await app.Services.GetRequiredService<IGrantStore>().UpsertAsync(new Grant { DeckSlug = deck.Slug, Principal = "github:777102", Site = true, Present = true });
+        Assert.Equal(HttpStatusCode.OK, (await (await app.GuestClientAsync(777102)).GetAsync(path)).StatusCode);
+
+        var bounced = await app.Client(PodiumWebFactory.ExternalOrigin).GetAsync(path);
+        Assert.Equal(HttpStatusCode.Redirect, bounced.StatusCode);
+        Assert.StartsWith(PodiumWebFactory.PublicOrigin, bounced.Headers.Location!.ToString());
+
+        // The remote opens with the next slide large; the switch above the slides changes that.
+        var remote = await (await owner.SendAsync(PodiumWebFactory.Navigation($"/d/{deck.Slug}/remote"))).Content.ReadAsStringAsync();
+        Assert.Contains("id=\"stage\" aria-label=\"Slides\" data-layout=\"next\"", remote);
+        Assert.Contains("id=\"layout-switch\"", remote);
+    }
+
+    [Fact]
     public async Task Offline_worker_is_scoped_to_the_deck_and_follows_the_setting_and_the_deck_access()
     {
         var deck = await app.SeedDeckAsync("offline-deck", Visibility.Public);

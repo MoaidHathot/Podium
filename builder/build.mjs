@@ -4,7 +4,7 @@
 // (see BuilderEnvironment in Podium.Web). All secrets are removed from process.env before any deck code can run.
 
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, writeFileSync, rmSync, cpSync, readdirSync, lstatSync, copyFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync, rmSync, cpSync, readdirSync, lstatSync, copyFileSync, renameSync } from 'node:fs';
 import { join, resolve, extname, relative, dirname, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
@@ -235,6 +235,8 @@ function addAnnotation(path, line, level, message) {
 // Everything a deck-kind module (kinds/*.mjs) needs from the orchestrator. Kind modules never touch module state here.
 const SHEET_COLS = 6;
 const SHEET_MAX_PAGES = 400;
+// Every slide on its own at this width (previews/NNN.jpg) for the phone remote's large current/next view.
+const PREVIEW_WIDTH = 960;
 const ctx = {
   env, buildId, slug, kind, deckPath, entry, basePath, workRoot, here, require,
   exportPdf, exportPptx, trusted, stripNotes, npmCmd, npxCmd, SHEET_MAX_PAGES,
@@ -306,11 +308,14 @@ async function makeSlideSheetAndText(outDir, result) {
   }
 
   // --- Slide sheet. Slidev: screenshot every slide of the built site (true slide numbering, no PDF needed).
-  // Others: tile the PDF pages.
+  // Others: tile the PDF pages. Alongside it, every slide at preview size (previews/NNN.jpg, announced in slides.json
+  // as previewWidth); they only ship with a sheet.
   const out = join(outDir, 'slides.jpg');
+  const previewDir = join(outDir, 'previews');
   let geometry = null;
   if (kind === 'slidev' && slidevSlides > 0 && slidevSlides <= SHEET_MAX_PAGES) {
-    const r = await run(process.execPath, [join(here, 'sheet.mjs'), '--site', join(outDir, 'site'), basePath, String(slidevSlides), String(SHEET_COLS), out], { allowFail: true, timeoutMs: Math.min(remainingMs(), 4 * 60 * 1000), envExtra: { NODE_PATH: join(here, 'node_modules') } });
+    mkdirForDeck(previewDir);
+    const r = await run(process.execPath, [join(here, 'sheet.mjs'), '--site', join(outDir, 'site'), basePath, String(slidevSlides), String(SHEET_COLS), out, previewDir], { allowFail: true, timeoutMs: Math.min(remainingMs(), 5 * 60 * 1000), envExtra: { NODE_PATH: join(here, 'node_modules') } });
     geometry = r.code === 0 ? lastJsonLine(r.out) : null;
   } else if (kind !== 'slidev' && existsSync(pdf) && result.slideCount > 0 && result.slideCount <= SHEET_MAX_PAGES) {
     const pdftoppm = which('pdftoppm');
@@ -323,9 +328,23 @@ async function makeSlideSheetAndText(outDir, result) {
         const r = await run(process.execPath, [join(here, 'sheet.mjs'), '--tiles', dir, String(SHEET_COLS), out], { allowFail: true, timeoutMs: Math.min(remainingMs(), 120000), envExtra: { NODE_PATH: join(here, 'node_modules') } });
         geometry = r.code === 0 ? lastJsonLine(r.out) : null;
       }
+      if (geometry) {
+        mkdirForDeck(previewDir);
+        const v = await run(pdftoppm, ['-jpeg', '-jpegopt', 'quality=72', '-scale-to-x', String(PREVIEW_WIDTH), '-scale-to-y', '-1', pdf, join(previewDir, 'p')], { allowFail: true, echo: false, timeoutMs: Math.min(remainingMs(), 120000) });
+        const pages = v.code === 0 ? readdirSync(previewDir).filter((f) => /^p-\d+\.jpg$/.test(f)).sort((a, b) => a.localeCompare(b, undefined, { numeric: true })) : [];
+        if (pages.length === geometry.count) {
+          pages.forEach((f, i) => renameSync(join(previewDir, f), join(previewDir, `${String(i + 1).padStart(3, '0')}.jpg`)));
+          geometry.previewWidth = PREVIEW_WIDTH;
+        }
+      }
     }
   }
-  if (geometry && existsSync(out)) {
+  const hasSheet = !!geometry && existsSync(out);
+  if (!hasSheet || !geometry.previewWidth) {
+    rmSync(previewDir, { recursive: true, force: true });
+    if (geometry) delete geometry.previewWidth;
+  }
+  if (hasSheet) {
     writeFileSync(join(outDir, 'slides.json'), JSON.stringify(geometry));
     result.hasSlideSheet = true;
   } else if (result.slideCount > 0) {
@@ -379,15 +398,31 @@ const maxOutputBytes = (Number(env.PODIUM_MAX_OUTPUT_MB) || (trusted ? 1024 : 25
 const maxOutputFiles = Number(env.PODIUM_MAX_OUTPUT_FILES) || 20000;
 
 function enforceOutputBudget(outDir, result) {
-  const files = [...walk(outDir)].filter((f) => f.rel !== 'build.log');
-  const bytes = files.reduce((n, f) => n + f.size, 0);
-  if (bytes <= maxOutputBytes && files.length <= maxOutputFiles) return;
-  const mb = (bytes / 1024 / 1024).toFixed(1);
+  const measure = () => { const files = [...walk(outDir)].filter((f) => f.rel !== 'build.log'); return { count: files.length, bytes: files.reduce((n, f) => n + f.size, 0) }; };
+  const within = (m) => m.bytes <= maxOutputBytes && m.count <= maxOutputFiles;
+  let m = measure();
+  if (within(m)) return;
+  // The remote's slide previews go first: without them it falls back to the slide sheet, the deck itself is unaffected.
+  if (dropPreviews(outDir)) {
+    m = measure();
+    if (within(m)) { result.warnings.push('Slide previews for the phone remote were left out to stay within the output budget'); return; }
+  }
+  const mb = (m.bytes / 1024 / 1024).toFixed(1);
   result.success = false; result.hasSite = false; result.hasPdf = false; result.hasPptx = false; result.hasThumbnail = false; result.hasPublicSite = false;
   result.hasNotes = false; result.hasText = false; result.hasSlideSheet = false;
-  result.error = `Output too large: ${files.length} files, ${mb} MB (limit ${maxOutputFiles} files, ${Math.round(maxOutputBytes / 1024 / 1024)} MB)`;
+  result.error = `Output too large: ${m.count} files, ${mb} MB (limit ${maxOutputFiles} files, ${Math.round(maxOutputBytes / 1024 / 1024)} MB)`;
   log(`FAILED: ${result.error}`);
   for (const name of readdirSync(outDir)) if (name !== 'build.log') rmSync(join(outDir, name), { recursive: true, force: true });
+}
+
+function dropPreviews(outDir) {
+  const dir = join(outDir, 'previews');
+  if (!existsSync(dir)) return false;
+  rmSync(dir, { recursive: true, force: true });
+  const meta = join(outDir, 'slides.json');
+  try { const geometry = JSON.parse(readFileSync(meta, 'utf8')); delete geometry.previewWidth; writeFileSync(meta, JSON.stringify(geometry)); } catch { /* no sheet */ }
+  log('Dropped the slide previews to stay within the output budget');
+  return true;
 }
 
 async function upload(outDir) {

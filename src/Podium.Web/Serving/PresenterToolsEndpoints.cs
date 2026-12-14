@@ -16,6 +16,7 @@ namespace Podium.Web.Serving;
 ///   /d/{slug}/remote      phone remote for presenters (owner / Present grantees)
 ///   /d/{slug}/notes.json  speaker notes per slide, presenters only; the audience's site variant has them stripped
 ///   /d/{slug}/slides.jpg  all slides tiled into one image (+ /slides.json geometry); follows the site's visibility
+///   /d/{slug}/_podium/previews/{n}.jpg  one slide at 960 px for the remote's current/next view; presenters only
 /// </summary>
 public static class PresenterToolsEndpoints
 {
@@ -221,6 +222,25 @@ public static class PresenterToolsEndpoints
             => ServeSheet(slug, ArtifactKind.SlideSheet, "image/jpeg", http, access, artifacts, callers, ct)).RequireRateLimiting("probe");
         app.MapGet("/d/{slug}/slides.json", (string slug, HttpContext http, DeckAccessService access, IArtifactStore artifacts, CallerResolver callers, CancellationToken ct)
             => ServeSheet(slug, ArtifactKind.SlideSheetMeta, "application/json; charset=utf-8", http, access, artifacts, callers, ct)).RequireRateLimiting("probe");
+
+        // Per-slide previews (builder: previews/NNN.jpg next to the slide sheet, announced as previewWidth in slides.json)
+        // for the remote's large current/next view. Presenters only, like the remote. No rate limit, like the deck
+        // thumbnail: paging through the go-to grid legitimately fetches a burst of them.
+        app.MapGet("/d/{slug}/_podium/previews/{page:int}.jpg", async (string slug, int page, HttpContext http, DeckAccessService access, IArtifactStore artifacts, CallerResolver callers, CancellationToken ct) =>
+        {
+            if (page is < 1 or > 999) return Results.NotFound();
+            var caller = callers.Resolve(http.User);
+            var result = await access.EvaluateAsync(http, slug, ArtifactKind.Site, caller, ct);
+            if (result.Deck is null || result.Decision != AccessDecision.Allow || !result.CanPresent || result.Deck.CurrentBuildId is null) return Results.NotFound();
+            var file = await artifacts.OpenSiteFileAsync(slug, result.Deck.CurrentBuildId, $"{page:000}.jpg", ct, variant: "previews");
+            if (file is null) return Results.NotFound();
+            // The remote appends ?v=<buildId>, so a day of private caching is safe.
+            http.Response.Headers[HeaderNames.CacheControl] = "private, max-age=86400";
+            http.Response.Headers[HeaderNames.XContentTypeOptions] = "nosniff";
+            http.Response.Headers["X-Podium-Build"] = result.Deck.CurrentBuildId;
+            return Results.Stream(file.Content, "image/jpeg", lastModified: file.LastModified,
+                entityTag: file.ETag is null ? null : new EntityTagHeaderValue(DeckServingEndpoints.QuoteEtag(file.ETag)));
+        });
         return app;
     }
 
@@ -331,14 +351,25 @@ public static class PresenterToolsEndpoints
             </header>
             <main>
               <section class="session" id="session" hidden></section>
-              <section class="stage" id="stage" aria-label="Current slide">
+              <section class="stage" id="stage" aria-label="Slides" data-layout="next">
+                <div class="stage-bar">
+                  <div class="stage-counter"><span id="page">–</span><span class="of"> / <span id="total">–</span></span><span class="clicks" id="clicks"></span></div>
+                  <div class="layout-switch" id="layout-switch" role="group" aria-label="Larger slide">
+                    <button type="button" data-layout="current" aria-pressed="false" title="Current slide large (V switches)">Current</button>
+                    <button type="button" data-layout="both" aria-pressed="false" title="Both the same size (V switches)">Both</button>
+                    <button type="button" data-layout="next" aria-pressed="true" title="Next slide large (V switches)">Next</button>
+                  </div>
+                </div>
                 <div class="stage-current" id="stage-current">
                   <div class="thumb" id="thumb-current" hidden></div>
-                  <div class="stage-counter"><span id="page">–</span><span class="of"> / <span id="total">–</span></span><span class="clicks" id="clicks"></span></div>
                   <div class="laser-dot" id="laser-dot" hidden></div>
                   <div class="laser-hint" id="laser-hint" hidden>Drag to point</div>
                 </div>
-                <button class="stage-next" id="stage-next" type="button" aria-label="Next slide preview"><div class="thumb" id="thumb-next" hidden></div><span class="next-label">Next</span></button>
+                <div class="stage-next" id="stage-next" role="img" aria-label="Next slide">
+                  <div class="thumb" id="thumb-next" hidden></div>
+                  <span class="next-label" id="next-label">Next</span>
+                  <span class="next-clicks" id="next-clicks" hidden></span>
+                </div>
               </section>
               <section class="notes" id="notes" hidden>
                 <div class="notes-head"><span class="label">Notes</span><span class="notes-tools"><button class="tiny" id="notes-smaller" aria-label="Smaller text">A−</button><button class="tiny" id="notes-larger" aria-label="Larger text">A+</button></span></div>
@@ -377,11 +408,12 @@ public static class PresenterToolsEndpoints
                 <details class="aud-history" id="aud-history" hidden><summary id="aud-history-summary">Earlier polls</summary><ul id="aud-history-list"></ul></details>
                 <ul class="aud-questions" id="aud-questions"></ul>
               </section>
-              <div class="hint" id="hint">Drives every open instance of this deck (audience view, projector). Keyboard: ← → Space, B black, G go to, L laser, T timer.</div>
+              <div class="hint" id="hint">Drives every open instance of this deck (audience view, projector). Keyboard: ← → Space, B black, G go to, L laser, T timer, V layout.</div>
             </main>
             <div class="locked" id="locked" hidden>
               <div class="locked-clock" id="locked-clock"></div>
               <div class="locked-pos" id="locked-pos"></div>
+              <div class="locked-thumb" id="locked-thumb" hidden></div>
               <div class="locked-next" id="locked-next"></div>
               <button class="unlock" id="unlock" type="button">Hold to unlock</button>
             </div>

@@ -358,6 +358,13 @@ and off-screen cards are not laid out or painted (`content-visibility: auto`). `
 storage) fabricates a library of that size; the smoke test measures a density switch on a 4x-throttled phone against
 it (`tests/smoke/smoke.mjs`).
 
+The phone remote draws the current and next slide from per-slide previews (960 px JPEGs, typically 50-150 KB, at
+`/d/<slug>/_podium/previews/<n>.jpg`, presenters only, `private, max-age=86400` under a `?v=<build>` key) and fetches
+the slide after next ahead, so moving on swaps images from the cache. Slidev previews are the slide-sheet screenshot
+taken at device scale 3; the other kinds render the PDF at 960 px. The 320 px sheet tile is drawn underneath while a
+preview loads, and is all the remote shows for a build made before previews existed (or one that dropped them to stay
+within its output budget).
+
 ## PowerPoint rendering fidelity
 
 Podium prefers a same-named PDF beside a `.pptx`. Use PowerPoint's native export for presentations whose theme

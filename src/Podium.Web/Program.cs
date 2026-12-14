@@ -518,9 +518,12 @@ if (app.Environment.IsDevelopment() && config.GetValue<bool>("Auth:AllowDevLogin
             for (var p = 1; p <= Podium.Web.Storage.FixtureDeck.Pages; p++)
                 await File.WriteAllBytesAsync(Path.Combine(dir, "site", "pages", $"{p:000}.jpg"), Podium.Web.Storage.FixtureDeck.PageJpeg, ct);
             await File.WriteAllTextAsync(Path.Combine(dir, "site", "pages", "index.json"), Podium.Web.Storage.FixtureDeck.PagesJson, ct);
-            // Slide sheet (one tile per page) so the remote's thumbnails and go-to grid have something to show.
+            // Slide sheet (one tile per page) and per-slide previews so the remote's slides and go-to grid have something to show.
             await File.WriteAllBytesAsync(Path.Combine(dir, "slides.jpg"), Podium.Web.Storage.FixtureDeck.PageJpeg, ct);
-            await File.WriteAllTextAsync(Path.Combine(dir, "slides.json"), $$"""{"count":{{Podium.Web.Storage.FixtureDeck.Pages}},"cols":{{Podium.Web.Storage.FixtureDeck.Pages}},"rows":1,"cellWidth":1,"cellHeight":1}""", ct);
+            await File.WriteAllTextAsync(Path.Combine(dir, "slides.json"), $$"""{"count":{{Podium.Web.Storage.FixtureDeck.Pages}},"cols":{{Podium.Web.Storage.FixtureDeck.Pages}},"rows":1,"cellWidth":320,"cellHeight":180,"previewWidth":960}""", ct);
+            Directory.CreateDirectory(Path.Combine(dir, "previews"));
+            for (var p = 1; p <= Podium.Web.Storage.FixtureDeck.Pages; p++)
+                await File.WriteAllBytesAsync(Path.Combine(dir, "previews", $"{p:000}.jpg"), Podium.Web.Storage.FixtureDeck.PageJpeg, ct);
             await File.WriteAllTextAsync(Path.Combine(dir, "notes.json"), "[{\"index\":1,\"title\":\"One\",\"note\":\"First note\"},{\"index\":2,\"title\":\"Two\",\"note\":\"Second note\"},{\"index\":3,\"title\":\"Three\",\"note\":null}]", ct);
             await File.WriteAllTextAsync(Path.Combine(dir, "text.json"), textJson, ct);
         }

@@ -179,6 +179,11 @@ public sealed class FakeArtifactStore : IArtifactStore
         lock (_gate) _files[$"{slug}/{buildId}/{variant}/{relativePath}"] = ("text/html; charset=utf-8", Encoding.UTF8.GetBytes(content));
     }
 
+    public void PutSiteFile(string slug, string buildId, string relativePath, byte[] bytes, string contentType, string variant = "site")
+    {
+        lock (_gate) _files[$"{slug}/{buildId}/{variant}/{relativePath}"] = (contentType, bytes);
+    }
+
     public void PutArtifact(string slug, string buildId, ArtifactKind kind, string contentType, byte[] bytes)
     {
         lock (_gate) _files[$"{slug}/{buildId}/{kind}"] = (contentType, bytes);

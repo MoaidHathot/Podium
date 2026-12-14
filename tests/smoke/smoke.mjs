@@ -195,7 +195,29 @@ try {
   check('blackout lifts everywhere', (await vp.locator('#podium-screen').count()) === 0 && (await presenter.locator('#podium-screen').count()) === 0);
   // Laser pad: drag on the current-slide thumbnail -> dot on the viewer and the presenting window.
   check('remote shows current + next thumbnails', !(await remote.locator('#thumb-current').isHidden()) && !(await remote.locator('#thumb-next').isHidden()));
+  // Stage layout: the next slide is the large one by default; the switch above the slides (or V) changes that and the
+  // phone remembers it. Both slides come from the build's sharp previews, and tapping one never moves the deck.
+  const tileWidths = () => remote.evaluate(() => ['stage-current', 'stage-next'].map((id) => Math.round(document.getElementById(id).getBoundingClientRect().width)));
+  let [curW, nextW] = await tileWidths();
+  check('remote shows the next slide large by default', (await remote.getAttribute('#stage', 'data-layout')) === 'next' && nextW > curW * 2, `${curW} / ${nextW}`);
+  check('remote slides use the per-slide previews', await remote.evaluate(() => getComputedStyle(document.getElementById('thumb-next')).backgroundImage.includes('/_podium/previews/3.jpg')));
+  const previewRes = await remote.request.get(`${base}/d/fixture-deck/_podium/previews/3.jpg`);
+  check('slide previews are served to the presenter', previewRes.ok() && /image\/jpeg/.test(previewRes.headers()['content-type'] || ''), String(previewRes.status()));
+  check('slide previews are not served to viewers', (await vp.request.get(`${base}/d/fixture-deck/_podium/previews/3.jpg`)).status() === 404);
+  await remote.click('#stage-next'); await remote.waitForTimeout(600);
+  check('tapping the next slide does not move the deck', (await presenterPage()) === 2, String(await presenterPage()));
+  await remote.click('#layout-switch button[data-layout="current"]');
+  [curW, nextW] = await tileWidths();
+  check('layout switch makes the current slide large', (await remote.getAttribute('#stage', 'data-layout')) === 'current' && curW > nextW * 2, `${curW} / ${nextW}`);
+  await remote.reload({ waitUntil: 'networkidle' }); await remote.waitForTimeout(1200);
+  check('remote remembers the layout', (await remote.getAttribute('#stage', 'data-layout')) === 'current' && (await remote.getAttribute('#layout-switch button[data-layout="current"]', 'aria-pressed')) === 'true');
+  await remote.keyboard.press('v');
+  [curW, nextW] = await tileWidths();
+  check('V switches to equal sizes', (await remote.getAttribute('#stage', 'data-layout')) === 'both' && Math.abs(curW - nextW) <= 2, `${curW} / ${nextW}`);
+  await remote.click('#layout-switch button[data-layout="next"]');
   await remote.click('#laser');
+  [curW, nextW] = await tileWidths();
+  check('laser makes the current slide the large one', curW > nextW * 2, `${curW} / ${nextW}`);
   const stageBox = await remote.locator('#stage-current').boundingBox();
   await remote.mouse.move(stageBox.x + stageBox.width * 0.3, stageBox.y + stageBox.height * 0.4);
   await remote.mouse.down();

@@ -1,7 +1,8 @@
 // Podium phone remote (v3): sends navigation, laser pointer, timer and screen commands over the deck's sync socket
 // and shows the position reported by the presenting deck windows. Only presenters reach this page (server-enforced)
 // and only their sockets may publish. Works for every deck kind Podium can drive (Slidev, presenterm, PowerPoint/PDF).
-//   - current and next slide thumbnails (from the slide sheet); the current one doubles as the laser pad
+//   - current and next slide, either one large (layout switch or V, remembered per phone), drawn from the build's
+//     per-slide previews over the slide sheet; the current one doubles as the laser pad; tapping a slide moves nothing
 //   - speaker notes (current + next) with adjustable text size; agenda strip with on-pace indicator
 //   - live session: Go live / Adjust / End, server-clock countdown, join code + QR, haptic time alerts, recap toast
 //   - one timer control: the deck's shared timer when a deck window is connected, else a persisted local stopwatch
@@ -75,7 +76,8 @@
   function show(p, t, c, ct) {
     if (typeof p === 'number') { current = p; pageEl.textContent = String(p); }
     if (typeof t === 'number' && t > 0) { totalPages = t; totalEl.textContent = String(t); }
-    clicksEl.textContent = typeof ct === 'number' && ct > 0 ? `click ${c ?? 0} / ${ct}` : '';
+    clickInfo = typeof ct === 'number' && ct > 0 ? { at: Number(c) || 0, total: ct } : null;
+    clicksEl.textContent = clickInfo ? `click ${clickInfo.at} / ${clickInfo.total}` : '';
     renderNotes();
     renderThumbs();
     markCurrentInGrid();
@@ -95,7 +97,6 @@
   $('next').addEventListener('click', () => nav('next'));
   $('prev').addEventListener('click', () => nav('prev'));
   $('first').addEventListener('click', () => nav('first'));
-  $('stage-next').addEventListener('click', () => nav('next'));
   document.addEventListener('keydown', (e) => {
     if (document.querySelector('dialog[open]') || !$('locked').hidden) return;
     const t = e.target; if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA')) return;
@@ -107,8 +108,9 @@
     else if ((e.key === 'g' || e.key === 'G') && hasSheet) openGoto();
     else if (e.key === 'l' || e.key === 'L') toggleLaser();
     else if (e.key === 't' || e.key === 'T') toggleTimer();
+    else if (e.key === 'v' || e.key === 'V') setLayout(LAYOUTS[(LAYOUTS.indexOf(layout) + 1) % LAYOUTS.length]);
   });
-  // Swipe on the pad (and on the stage when the laser is off): left = next, right = previous.
+  // Swipe on the pad (and on the slides, the current one only while the laser is off): left = next, right = previous.
   function swipeable(el, onSwipe) {
     let x0 = null, y0 = null, t0 = 0;
     el.addEventListener('touchstart', (e) => { if (e.touches.length === 1) { x0 = e.touches[0].clientX; y0 = e.touches[0].clientY; t0 = Date.now(); } }, { passive: true });
@@ -121,28 +123,50 @@
   }
   swipeable($('pad'), (dir) => nav(dir));
   swipeable($('stage-current'), (dir) => { if (!laserOn) nav(dir); });
+  swipeable($('stage-next'), (dir) => nav(dir));
 
-  // ---- Thumbnails (current = laser pad, next = preview) ------------------------------------------------------
-  let sheet = null; // {count, cols, rows, cellWidth, cellHeight}
+  // ---- Stage: the current slide (laser pad) and the next one, from the slide sheet with sharp previews on top --------
+  let sheet = null; // {count, cols, rows, cellWidth, cellHeight, previewWidth?}
+  let clickInfo = null; // {at, total} while the deck window reports click steps
   const sheetUrl = `/d/${encodeURIComponent(slug)}/slides.jpg?v=${encodeURIComponent(build)}`;
-  function tile(el, index) {
+  const previewUrl = (n) => `/d/${encodeURIComponent(slug)}/_podium/previews/${n}.jpg?v=${encodeURIComponent(build)}`;
+  // Slide `index` from the sheet. With `sharp`, the build's preview of that slide is a second background layer on top:
+  // it covers the blurrier sheet tile once loaded, and a build without previews (or a missing one) leaves the tile.
+  function tile(el, index, sharp) {
     if (!sheet || index < 1 || index > sheet.count) { el.hidden = true; return false; }
     const i = index - 1, col = i % sheet.cols, row = Math.floor(i / sheet.cols);
+    const layers = [{ image: `url("${sheetUrl}")`, size: `${sheet.cols * 100}% auto`, position: `${sheet.cols > 1 ? (col / (sheet.cols - 1)) * 100 : 0}% ${sheet.rows > 1 ? (row / (sheet.rows - 1)) * 100 : 0}%` }];
+    if (sharp && sheet.previewWidth) layers.unshift({ image: `url("${previewUrl(index)}")`, size: '100% 100%', position: 'center' });
     el.hidden = false;
-    el.style.setProperty('--sheet-w', `${sheet.cols * 100}%`);
-    el.style.backgroundImage = `url("${sheetUrl}")`;
-    el.style.backgroundPosition = `${sheet.cols > 1 ? (col / (sheet.cols - 1)) * 100 : 0}% ${sheet.rows > 1 ? (row / (sheet.rows - 1)) * 100 : 0}%`;
+    el.style.backgroundImage = layers.map((l) => l.image).join(', ');
+    el.style.backgroundSize = layers.map((l) => l.size).join(', ');
+    el.style.backgroundPosition = layers.map((l) => l.position).join(', ');
     return true;
   }
+  // Fetched ahead so moving on swaps images from the cache: the next slide's preview becomes the current one.
+  const preloaded = new Set();
+  function preload(n) {
+    if (!sheet || !sheet.previewWidth || n < 1 || n > sheet.count || preloaded.has(n)) return;
+    preloaded.add(n);
+    new Image().src = previewUrl(n);
+  }
   function renderThumbs() {
-    const cur = $('stage-current'), nextBtn = $('stage-next');
-    const ok = tile($('thumb-current'), current);
-    cur.classList.toggle('no-thumb', !ok);
+    const cur = $('stage-current'), next = $('stage-next');
     const hasNext = current > 0 && current < (totalPages || sheet?.count || 0);
-    tile($('thumb-next'), hasNext ? current + 1 : 0);
-    nextBtn.classList.toggle('end', !hasNext);
-    nextBtn.querySelector('.next-label').textContent = hasNext ? 'Next' : current > 0 ? 'End' : 'Next';
-    nextBtn.disabled = !hasNext;
+    cur.classList.toggle('no-thumb', !tile($('thumb-current'), current, true));
+    cur.dataset.n = current ? String(current) : '';
+    next.classList.toggle('no-thumb', !tile($('thumb-next'), hasNext ? current + 1 : 0, true));
+    next.classList.toggle('end', !hasNext);
+    next.dataset.n = hasNext ? String(current + 1) : '';
+    $('next-label').textContent = hasNext ? 'Next' : current > 0 ? 'End' : 'Next';
+    // Click steps left on this slide come first: Next reveals those before the previewed slide.
+    const left = hasNext && clickInfo ? Math.max(0, clickInfo.total - clickInfo.at) : 0;
+    const badge = $('next-clicks');
+    badge.hidden = !left;
+    badge.textContent = left ? `+${left} click${left === 1 ? '' : 's'}` : '';
+    badge.title = left ? `${left} more click${left === 1 ? '' : 's'} on the current slide first` : '';
+    preload(current + 2);
+    preload(current - 1);
   }
   async function loadSheet() {
     if (!hasSheet) { renderThumbs(); return; }
@@ -150,9 +174,16 @@
       const res = await fetch(`/d/${encodeURIComponent(slug)}/slides.json?v=${encodeURIComponent(build)}`, { credentials: 'same-origin' });
       if (!res.ok) return;
       sheet = await res.json();
+      // Slide boxes take the deck's own shape (a 4:3 PowerPoint, an A4 PDF), so no slide is cropped.
+      const ratio = sheet.cellWidth > 0 && sheet.cellHeight > 0 ? sheet.cellWidth / sheet.cellHeight : 0;
+      if (ratio > 0.3 && ratio < 4) {
+        document.documentElement.style.setProperty('--slide-aspect', `${sheet.cellWidth} / ${sheet.cellHeight}`);
+        document.documentElement.style.setProperty('--slide-ratio', ratio.toFixed(4));
+      }
       $('goto').hidden = false;
       buildGrid();
       renderThumbs();
+      renderLocked();
     } catch { /* no grid, no thumbnails */ }
   }
 
@@ -202,6 +233,26 @@
     sendPointer(p);
   });
   ['pointerup', 'pointercancel', 'lostpointercapture'].forEach((n) => stageCurrent.addEventListener(n, () => { if (laserActive) clearPointer(); }));
+
+  // ---- Layout: which slide is large, remembered per phone. The laser always takes the current one (it is the pad). --
+  const LAYOUTS = ['current', 'both', 'next'];
+  let layout = store.get('podium-remote-layout', 'next');
+  if (!LAYOUTS.includes(layout)) layout = 'next';
+  const layoutButtons = [...document.querySelectorAll('#layout-switch button')];
+  function applyLayout() {
+    stage.dataset.layout = layout;
+    layoutButtons.forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.layout === layout)));
+  }
+  function setLayout(value) {
+    if (!LAYOUTS.includes(value)) return;
+    // Picking a layout means you are done pointing; otherwise the laser would keep the current slide large.
+    if (laserOn) toggleLaser(false); else vibrate(8);
+    layout = value;
+    store.set('podium-remote-layout', layout);
+    applyLayout();
+  }
+  layoutButtons.forEach((b) => b.addEventListener('click', () => setLayout(b.dataset.layout)));
+  applyLayout();
 
   // ---- Speaker notes -------------------------------------------------------------------------------------------
   let notes = null; // [{index,title,note}]
@@ -648,6 +699,10 @@
     $('locked-pos').textContent = current ? `Slide ${current}${totalPages ? ` of ${totalPages}` : ''}` : '';
     const next = notes && notes.find((n) => n.index === current + 1);
     $('locked-next').textContent = next ? `Next: ${next.title || 'slide ' + next.index}` : current && totalPages && current >= totalPages ? 'Last slide' : '';
+    // The next slide itself, for a glance from the lectern (repainted only when it changes; this runs every second).
+    const nextIndex = current > 0 && current < (totalPages || sheet?.count || 0) ? current + 1 : 0;
+    const thumb = $('locked-thumb'), key = `${nextIndex}:${sheet ? 1 : 0}`;
+    if (thumb.dataset.key !== key) { thumb.dataset.key = key; tile(thumb, nextIndex, true); }
   }
   $('lock').addEventListener('click', () => { locked.hidden = false; renderLocked(); vibrate(10); });
   let holdTimer = null;
