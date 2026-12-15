@@ -198,11 +198,12 @@ Like the other presenter tools it stays off the external origin.
   `[data-podium]` element (`qr`, `code`, `url`, `title`, `resources`, `talk-qr`, `join`) on presenting windows only
   and refills them when the session changes. For PowerPoint and PDF the builder renders each page in grayscale at
   1280 px (`pdftoppm -gray`) and `lib/placeholders.mjs` (jsQR) looks for QR codes that decode to `…/j#podium`, the
-  image served at `/j/placeholder.png|svg`. Two codes of the same size side by side defeat jsQR's finder, so a page
-  that shows a finder pattern but yields no code is scanned again in overlapping halves, quadrants and thirds. Found
-  boxes (fractions of the page, quiet zone included) go into slides.json as `join: [{slide,x,y,w,h}]`, and the pages
-  viewer covers them with the live QR on presenting windows. The join slide is recorded on the session when it
-  starts, so stepping onto it does not start the talk's clock.
+  image served at `/j/placeholder.png|svg`. A cheap pass first looks for a QR finder pattern on each page, so most
+  slides are never scanned by jsQR (a few milliseconds a page). Two codes of the same size side by side defeat jsQR's
+  finder, so a page that shows a finder pattern but yields no code is scanned again in overlapping halves, quadrants
+  and thirds. Found boxes (fractions of the page, quiet zone included) go into slides.json as
+  `join: [{slide,x,y,w,h}]`, and the pages viewer covers them with the live QR on presenting windows. The join slide
+  is recorded on the session when it starts, so stepping onto it does not start the talk's clock.
 
 ## Live state on owner pages
 

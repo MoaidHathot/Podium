@@ -119,7 +119,7 @@ test('codes of the same size side by side, stacked, in a row or in a grid are to
   }
 });
 
-test('only pages with a finder pattern on them get the region scans', () => {
+test('only pages with a finder pattern on them are scanned at all', () => {
   assert.equal(hasFinderRuns(1280, 720, blank().gray), false);
   assert.equal(hasFinderRuns(1280, 720, blank(1280, 720, 30).gray), false);
   const stripes = blank();
@@ -134,6 +134,14 @@ test('only pages with a finder pattern on them get the region scans', () => {
     for (let yy = y; yy < y + h; yy++) text.gray.fill(20, yy * 1280 + x, yy * 1280 + x + w);
   }
   assert.equal(hasFinderRuns(1280, 720, text.gray), false);
+  // Such pages never cost a jsQR scan (the expensive part on a busy slide).
+  for (const page of [blank(), stripes, text]) {
+    const { fn, seen } = spy();
+    let calls = 0;
+    assert.deepEqual(findOnPage(1280, 720, page.gray, (...a) => { calls++; return fn(...a); }), []);
+    assert.equal(calls, 0);
+    assert.deepEqual(seen, []);
+  }
   assert.equal(hasFinderRuns(1280, 720, paste(blank(), PLACEHOLDER, 1100.3, 560.6, 128).gray), true);
   assert.equal(hasFinderRuns(1280, 720, paste(blank(1280, 720, 40), DECK, 50, 50, 600).gray), true);
   assert.equal(hasFinderRuns(1280, 720, paste(text, RESOURCE, 500, 300, 200).gray), true);

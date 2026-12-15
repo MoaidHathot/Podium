@@ -68,7 +68,8 @@ const REGIONS = [
 /**
  * Whether the page shows a QR finder pattern anywhere: dark, light, dark, light, dark in proportion 1:1:3:1:1 along a
  * row, and again down the column through its middle at about the same scale (within half a module, or 1.5 px for the
- * soft edges of a small render). One cheap pass that spares pages without a code, text included, the region scans.
+ * soft edges of a small render). One cheap pass: every QR code has three of these, so a page without one (nearly
+ * every slide, text included) never pays for a jsQR scan.
  */
 export function hasFinderRuns(width, height, gray) {
   const fits = (run, n, unit) => Math.abs(run - n * unit) <= n * Math.max(1.5, unit / 2);
@@ -129,11 +130,11 @@ function scanOnce(rgba, width, height, jsQR, regions) {
  * painted over and the page is scanned again, so other QR codes on the slide (links to resources) are read and skipped.
  */
 export function findOnPage(width, height, gray, jsQR = loadJsQR()) {
+  if (!hasFinderRuns(width, height, gray)) return [];
   const rgba = toRgba(gray);
-  const regions = hasFinderRuns(width, height, gray) ? REGIONS : [];
   const boxes = [];
   for (let found = 0; found < 6; found++) {
-    const hit = scanOnce(rgba, width, height, jsQR, regions);
+    const hit = scanOnce(rgba, width, height, jsQR, REGIONS);
     if (!hit || !hit.code.location) break;
     const xs = hit.corners.map((p) => p.x), ys = hit.corners.map((p) => p.y);
     const x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys);
