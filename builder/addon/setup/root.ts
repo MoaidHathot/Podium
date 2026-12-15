@@ -15,6 +15,9 @@
 //    pointer, timer, follow state) to Podium's server-served `/_podium/live-ui.js`, which draws the live pill, the
 //    blackout, the session HUD and the audience features for every deck kind. UI changes therefore never need the
 //    deck to be rebuilt.
+//
+// 4. Path links on hash-routed decks. Podium links into a deck by path (/d/<slug>/5, /presenter/, /overview/); a deck
+//    built with `routerMode: hash` takes its route from the hash only, so the path's route is carried over to it.
 import { toRaw, watch } from 'vue'
 import { addSyncMethod } from '@slidev/client/state/syncState.ts'
 import { useNav } from '@slidev/client/composables/useNav.ts'
@@ -24,6 +27,7 @@ import { showOverview, syncDirections } from '@slidev/client/state/storage.ts'
 type Handler = (data: Record<string, unknown>) => void
 type Listener = (msg: Record<string, unknown>) => void
 type Message = Record<string, unknown> & { t?: string }
+type RouterLike = { isReady: () => Promise<void>, replace: (path: string) => Promise<unknown>, currentRoute: { value: { path: string } }, options?: { history?: { base?: string } } }
 
 declare const __PODIUM_SLUG__: string | undefined
 
@@ -31,6 +35,32 @@ export default function setupPodium() {
   if (typeof window === 'undefined') return
   installBasePathRebase()
   setupPodiumBridge()
+  carryPathRoute()
+}
+
+/**
+ * A hash-routed deck opens slide 1 whatever the path says, so /d/<slug>/5 (search results, the compare view),
+ * /presenter/ and /overview/ (the deck page's and the cards' buttons) would all land on the first slide. Once the router
+ * has started, the path's route replaces the default one (a hash naming another slide is the deck's own position and
+ * wins), and the address keeps only the hash from then on, so a reload follows the deck rather than the link it was
+ * opened with.
+ */
+function carryPathRoute() {
+  const base: string = import.meta.env.BASE_URL || '/'
+  if (!base.startsWith('/') || !location.pathname.startsWith(base)) return
+  let route: string
+  try { route = decodeURIComponent(location.pathname.slice(base.length)).replace(/\/+$/, '') }
+  catch { return }
+  if (!/^[\w-]+(\/\d+)?$/.test(route)) return
+  // Asked of the router rather than imported from Slidev, so no Slidev version can fail the build over it: a hash
+  // history's base always holds the '#'.
+  const router = (useNav() as unknown as { router?: RouterLike }).router
+  if (!router?.options?.history?.base?.includes('#')) return
+  router.isReady().then(async () => {
+    const current = router.currentRoute.value.path.replace(/^\/+|\/+$/g, '')
+    if (current === '' || current === '1') await router.replace(`/${route}`).catch(() => {})
+    history.replaceState(history.state, '', base + location.hash)
+  }).catch(() => {})
 }
 
 function installBasePathRebase() {

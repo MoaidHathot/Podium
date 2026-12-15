@@ -2,8 +2,10 @@
 //   node sheet.mjs --tiles <tileDir> <cols> <outputJpeg>
 //       tiles the per-page JPEGs made by pdftoppm into one grid (presenterm / PowerPoint / PDF decks: pages = slides)
 //   node sheet.mjs --site <siteDir> <basePath> <count> <cols> <outputJpeg> [<previewDir>]
-//       serves the built Slidev site on a loopback port, screenshots every slide (initial click state) and tiles them;
-//       used for Slidev because its PDF export may contain one page per click step, which would break slide numbering.
+//       serves the built Slidev site on a loopback port, loads it once and steps through every slide with Slidev's own
+//       navigation (the Podium addon's bridge), so path and hash routing (`routerMode: hash`) both work, screenshots each
+//       slide (initial click state) and tiles them; used for Slidev because its PDF export may contain one page per click
+//       step, which would break slide numbering.
 //       With a preview directory, every slide is also written there as NNN.jpg at three times the cell size (960x540,
 //       the phone remote's large current/next view): the same frame, rendered at a higher device scale.
 // Prints the geometry as the last stdout line: {"count":n,"cols":c,"rows":r,"cellWidth":w,"cellHeight":h[,"previewWidth":p]}
@@ -33,6 +35,17 @@ async function tile(page, dataUrls, cols) {
     imgs.forEach((img, n) => ctx.drawImage(img, (n % cols) * w, Math.floor(n / cols) * h, w, h));
     return { data: canvas.toDataURL('image/jpeg', 0.72).split(',')[1], w, h, rows };
   }, { urls: dataUrls, cols });
+}
+
+/** Slide n on screen with its enter transition over, its pictures decoded and the fonts loaded. */
+async function settle(page, n, numbered) {
+  if (numbered) await page.waitForSelector(`[data-slidev-no="${n}"]`, { state: 'visible', timeout: 8000 }).catch(() => {});
+  await page.waitForFunction((no) => {
+    const slide = document.querySelector(`[data-slidev-no="${no}"]`) || document.body;
+    return !document.querySelector('[class*="-enter-active"], [class*="-leave-active"]')
+      && [...slide.querySelectorAll('img')].every((i) => i.complete) && document.fonts.status === 'loaded';
+  }, n, { timeout: 5000 }).catch(() => {});
+  await page.waitForTimeout(n === 1 ? 1000 : 200);
 }
 
 const browser = await chromium.launch();
@@ -69,10 +82,19 @@ try {
       const page = await browser.newPage({ viewport: { width: CELL_W, height: CELL_H }, deviceScaleFactor: previewDir ? PREVIEW_SCALE : 1, colorScheme: 'dark' });
       const shots = [];
       let previews = 0;
+      // One load, then Slidev's own navigation through the addon's bridge: a hash-routed deck ignores the path (every
+      // /<n> would show slide 1), and a full reload per slide costs seconds on the builder. Without the bridge, each
+      // slide is loaded at an address both routers understand.
+      const origin = `http://127.0.0.1:${port}`;
+      await page.goto(`${origin}${basePath}1`, { waitUntil: 'networkidle', timeout: 30000 }).catch(() => {});
+      const bridge = await page.waitForFunction(() => !!(window.__podium && typeof window.__podium.go === 'function'), null, { timeout: 5000 }).then(() => true).catch(() => false);
+      const numbered = await page.waitForSelector('[data-slidev-no]', { timeout: 8000 }).then(() => true).catch(() => false);
       for (let n = 1; n <= count; n++) {
-        await page.goto(`http://127.0.0.1:${port}${basePath}${n}`, { waitUntil: 'networkidle', timeout: 30000 }).catch(() => {});
-        await page.waitForSelector(`[data-slidev-no="${n}"]`, { timeout: 8000 }).catch(() => {});
-        await page.waitForTimeout(n === 1 ? 1000 : 250);
+        if (n > 1) {
+          if (bridge) await page.evaluate((no) => window.__podium.go(no, 0), n).catch(() => {});
+          else await page.goto(`${origin}${basePath}${n}#/${n}`, { waitUntil: 'networkidle', timeout: 30000 }).catch(() => {});
+        }
+        await settle(page, n, numbered);
         if (previewDir) {
           try { await page.screenshot({ path: join(previewDir, `${String(n).padStart(3, '0')}.jpg`), type: 'jpeg', quality: 72 }); previews++; }
           catch { /* the remote shows the sheet tile for this slide instead */ }

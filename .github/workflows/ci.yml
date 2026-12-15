@@ -89,6 +89,8 @@ jobs:
           dotnet src/Podium.Web/bin/Release/net10.0/Podium.Web.dll > podium.log 2>&1 &
           for i in $(seq 1 30); do curl -fsS http://localhost:5199/healthz && break || sleep 2; done
       - run: node tests/smoke/smoke.mjs http://localhost:5199
+      - name: Slidev routing (hash-routed decks get a real slide sheet and working path links)
+        run: node tests/smoke/slidev-routing.mjs
       - name: Server log
         if: failure()
         run: tail -n 200 podium.log

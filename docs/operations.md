@@ -119,6 +119,9 @@ Who provides the window side:
   no UI; it exposes `window.__podium` to Podium's server-served `/_podium/live-ui.js`, which draws the pill, HUD,
   blackout, laser dot and toasts. UI changes therefore ship with the web app; only protocol changes rebuild decks.
   Decks built with an older addon keep their built-in pill until the hourly builder-upgrade check rebuilds them.
+  Decks with `routerMode: hash` take their route from the hash alone, so the addon carries Podium's path links
+  (`/d/<slug>/5`, `/presenter/`, `/overview/`) over to the hash, and the builder's slide sheet steps through the slides
+  with Slidev's own navigation instead of loading `/<n>` (`tests/smoke/slidev-routing.mjs` checks both).
 - **presenterm**: `/_podium/bridge.js` + `/_podium/presenterm.js`, injected when the page is served, drive the
   export's own script with synthetic key events and observe which slide is shown.
 - **PowerPoint / PDF**: the builder renders pages to `site/pages/NNN.jpg` (pdftoppm, 1920 px wide) and writes a
@@ -177,6 +180,8 @@ adapters enforce them for in-app navigation and explain with a toast. Courtesy l
 the bundle, so a determined viewer can still read them; notes are kept away by the notes-free build.
 
 ## Join screen
+
+How to set it up as a deck author: [join-screen.md](join-screen.md).
 
 `/d/{slug}/join.json` feeds the projector's join screen (<kbd>Q</kbd> on a presenting deck window;
 `screen` mode `join` from the remote or the HUD), the deck's own join placeholders and the room's *Links* sheet. It
