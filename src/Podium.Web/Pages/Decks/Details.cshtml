@@ -11,6 +11,7 @@
     var kindLabel = d.Kind switch { DeckKind.Static => "HTML", DeckKind.PowerPoint => "PowerPoint", DeckKind.Pdf => "PDF", _ => d.Kind.ToString() };
     var building = d.LatestBuildStatus is BuildStatus.Queued or BuildStatus.Running;
     string VisName(Visibility v) => v switch { Visibility.Public => "Public", Visibility.Link => "Link", Visibility.Shared => "Shared", _ => "Private" };
+    const string JoinSnippet = "---\npodium: join\n---\n\n# Follow along\n\n<div data-podium=\"qr\" class=\"w-56\"></div>\n\nCode <span data-podium=\"code\">at the talk</span> · <span data-podium=\"url\"></span>\n\n<div data-podium=\"resources\"></div>";
 }
 
 <p><a href="/" class="muted">← Library</a></p>
@@ -255,9 +256,9 @@
                     <div class="row" style="align-items:center; gap:.6rem">
                         <span class="badge badge-live">● Live</span>
                         <strong>Session running</strong>
-                        <span class="faint">since <time datetime="@live.StartedAt.UtcDateTime.ToString("o")">@live.StartedAt.ToString("HH:mm")</time>@(live.PlannedMinutes is { } pm ? $", planned {pm} min" : "")@(live.HoldDeploys ? ", holding deployments" : "")</span>
+                        <span class="faint">since <time datetime="@live.StartedAt.UtcDateTime.ToString("o")">@live.StartedAt.ToString("HH:mm")</time>@(live.PlannedMinutes is { } pm ? $", planned {pm} min" : "")@(live.HoldDeploys ? ", holding deployments" : "")@(live.ClockStartedAt is { } clock ? $", talk started {clock:HH:mm}" : ", countdown starts with the talk")</span>
                     </div>
-                    <p class="hint" style="margin:.4rem 0 0">The join code, link and QR for the room are above under <em>Let the room follow along</em>; the phone remote shows the countdown.</p>
+                    <p class="hint" style="margin:.4rem 0 0">The join code, link and QR for the room are above under <em>Let the room follow along</em>; the phone remote shows the countdown. Show them on the projector with <kbd>Shift</kbd>+<kbd>J</kbd> (or Join on the remote).</p>
                     <div class="row" style="margin-top:.6rem">
                         <button class="btn btn-primary btn-sm" id="session-end">End session</button>
                         <label class="row" style="gap:.3rem; font-size:.85rem"><input type="checkbox" id="session-unfreeze" checked /> unfreeze the deck when ending</label>
@@ -272,6 +273,7 @@
                         <label class="row" style="gap:.3rem; font-size:.85rem"><input type="checkbox" id="session-freeze" checked /> freeze deck</label>
                         <label class="row" style="gap:.3rem; font-size:.85rem" title="Pushes to Podium itself wait until this session ends (max 45 min); deck builds are never affected"><input type="checkbox" id="session-hold" @(d.HoldDeploysWhileLive ? "checked" : "") /> hold Podium deployments</label>
                         <label class="row" style="gap:.3rem; font-size:.85rem" title="Recorded like any session but labelled, so recaps and pace comparisons can tell it apart"><input type="checkbox" id="session-rehearsal" /> rehearsal</label>
+                        <label class="row" style="gap:.3rem; font-size:.85rem" title="Otherwise the countdown starts with the talk: your first step forward, or closing the join screen"><input type="checkbox" id="session-clock" /> start countdown now</label>
                         <button class="btn btn-primary btn-sm" id="session-start">Go live</button>
                     </div>
                 }
@@ -349,6 +351,43 @@
         <label class="row" style="gap:.5rem"><input type="checkbox" data-viewers="presenterView" @(d.Viewers.PresenterView ? "checked" : "") /> Viewers may open the presenter view and the notes viewer</label>
     }
     <label class="row" style="gap:.5rem; margin-top:.4rem"><input type="checkbox" data-viewers="browseAhead" @(d.Viewers.BrowseAhead ? "checked" : "") /> While you are live, viewers may browse ahead of your slide <span class="faint">(looking back is always allowed)</span></label>
+</section>
+<section class="panel" id="join-settings">
+    <h3>Join screen</h3>
+    <p class="hint">What the projector shows when you press <kbd>Shift</kbd>+<kbd>J</kbd> on the presenting machine (or Join on the phone remote): a large QR, the code and the link for the room, drawn live from the session. Before you go live it already renders, pointing at the page where the room types a code and marked <em>not live yet</em>, so a rehearsal looks like the talk. Also in <code>.podium.yml</code> under <code>join:</code>.</p>
+    <div class="row" style="gap:1.2rem; flex-wrap:wrap; align-items:flex-start">
+        <label class="row" style="gap:.5rem"><input type="checkbox" data-join="resources" @(d.Join.Resources ? "checked" : "") /> Resources <span class="faint">(@(Model.JoinResources.Count == 0 ? "none yet" : Model.JoinResources.Count == 1 ? "1 link" : $"{Model.JoinResources.Count} links"))</span></label>
+        <label class="row" style="gap:.5rem"><input type="checkbox" data-join="talkPage" @(d.Join.TalkPage ? "checked" : "") /> A second QR to the talk page <span class="faint">(@(Model.JoinTalkPage is not null ? "it outlives the join code" : Model.Talk is null ? "this deck is not part of a talk" : "only for a talk marked public: true"))</span></label>
+        <label class="row" style="gap:.5rem"><input type="checkbox" data-join="speaker" @(d.Join.Speaker ? "checked" : "") /> Your name and photo <span class="faint">(speaker.md)</span></label>
+    </div>
+    @if (Model.JoinResources.Count > 0)
+    {
+        <ul class="join-links" id="join-resources">
+            @foreach (var r in Model.JoinResources)
+            {
+                <li><a href="@r.Url" target="_blank" rel="noopener noreferrer">@r.Title</a>@(r.Note is not null ? $" · {r.Note}" : "")</li>
+            }
+        </ul>
+    }
+    <p class="hint" style="margin-top:.5rem">Resources are the links in a <code>## Resources</code> list in the talk's <code>abstract.md</code>, the same section in today's event file under <code>submissions/</code>, and <code>resources:</code> in <code>.podium.yml</code>. The room's phones get them as tappable links.</p>
+    <details style="margin-top:.4rem" id="join-own">
+        <summary>Your own join slide</summary>
+        <p class="hint">With one, Join and <kbd>Shift</kbd>+<kbd>J</kbd> go to your slide and back again instead of showing Podium's screen. @(Model.JoinFacts.JoinSlide is { } js ? $"In the served build: slide {js}." : "None in the served build.")</p>
+        @if (d.Kind == DeckKind.Slidev)
+        {
+            <p class="hint">Mark the slide with <code>podium: join</code> in its frontmatter and place these anywhere, styled as you like. While you present Podium fills them in live; in a local preview they show whatever you wrote inside. <code>&lt;div data-podium="join"&gt;</code> drops in the whole block in your theme.</p>
+            <pre class="log" style="max-height:none">@JoinSnippet</pre>
+        }
+        else if (d.Kind is DeckKind.PowerPoint or DeckKind.Pdf)
+        {
+            <p class="hint">Put Podium's placeholder QR on the slide, anywhere and at any size (at least a tenth of the slide's width). The builder finds it, and while you present the live QR covers it. On its own it opens the page where the room types the code, so a handed-out PDF still works.</p>
+            <div class="row" style="gap:.4rem"><a class="btn btn-sm" href="/j/placeholder.png" download="podium-join-qr.png">Placeholder QR (PNG)</a><a class="btn btn-sm" href="/j/placeholder.svg" download="podium-join-qr.svg">SVG</a></div>
+        }
+        else
+        {
+            <p class="hint">presenterm exports draw images as text, so a placeholder cannot survive there; this deck uses Podium's join screen.</p>
+        }
+    </details>
 </section>
 }
 
@@ -668,7 +707,7 @@
   (function tabs() {
     const bar = document.getElementById('deck-tabs');
     if (!bar) return;
-    const owners = { 'access-requests': 'share', grants: 'share', links: 'share', 'audience-settings': 'share', 'viewer-settings': 'share', sessions: 'analytics', views: 'analytics', activity: 'analytics', builds: 'build', slides: 'present', 'follow-along': 'present', 'session-panel': 'present', 'phone-remote': 'present' };
+    const owners = { 'access-requests': 'share', grants: 'share', links: 'share', 'audience-settings': 'share', 'viewer-settings': 'share', 'join-settings': 'share', sessions: 'analytics', views: 'analytics', activity: 'analytics', builds: 'build', slides: 'present', 'follow-along': 'present', 'session-panel': 'present', 'phone-remote': 'present' };
     const key = 'podium-deck-tab';
     function show(name, { remember = true, scrollTo = null } = {}) {
       bar.querySelectorAll('.tab').forEach((t) => t.setAttribute('aria-selected', String(t.dataset.tab === name)));
@@ -721,6 +760,11 @@
     document.querySelectorAll('[data-viewers]').forEach((b) => { viewers[b.dataset.viewers] = b.checked; });
     patch({ viewers }, 'Viewer settings saved (apply on the next page load)');
   }));
+  document.querySelectorAll('[data-join]').forEach((box) => box.addEventListener('change', () => {
+    const join = {};
+    document.querySelectorAll('[data-join]').forEach((b) => { join[b.dataset.join] = b.checked; });
+    patch({ join }, 'Join screen saved (shows the next time you open it)');
+  }));
   document.getElementById('stripNotes')?.addEventListener('change', (e) => patch({ stripNotesForViewers: e.target.checked }, e.target.checked ? 'Viewers will get a notes-free copy from the next build' : 'Viewers will see the full build'));
 
   const pin = document.getElementById('pin');
@@ -762,7 +806,7 @@
   document.getElementById('session-start')?.addEventListener('click', async () => {
     const minutes = Number(document.getElementById('session-minutes').value) || null;
     try {
-      const r = await api('POST', `/api/decks/${slug}/sessions`, { plannedMinutes: minutes, holdDeploys: document.getElementById('session-hold').checked, freeze: document.getElementById('session-freeze').checked, rehearsal: document.getElementById('session-rehearsal')?.checked || false });
+      const r = await api('POST', `/api/decks/${slug}/sessions`, { plannedMinutes: minutes, holdDeploys: document.getElementById('session-hold').checked, freeze: document.getElementById('session-freeze').checked, rehearsal: document.getElementById('session-rehearsal')?.checked || false, startClock: document.getElementById('session-clock')?.checked || false });
       toast('Live. Share the join link with the room.', 'ok'); setTimeout(() => location.reload(), 500);
     } catch (e) { toast(e.message, 'error'); }
   });

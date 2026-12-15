@@ -21,8 +21,8 @@ export const KINDS = {
   slidev: ['kinds/slidev.mjs', 'notes.mjs', 'thumb.mjs', 'addon/'],
   presenterm: ['kinds/presenterm.mjs', 'lib/images.mjs', 'thumb.mjs'],
   static: ['kinds/static.mjs', 'thumb.mjs'],
-  powerpoint: ['kinds/files.mjs', 'lib/docdates.mjs', 'lib/zip.mjs'],
-  pdf: ['kinds/files.mjs', 'lib/docdates.mjs', 'lib/zip.mjs'],
+  powerpoint: ['kinds/files.mjs', 'lib/docdates.mjs', 'lib/zip.mjs', 'lib/placeholders.mjs'],
+  pdf: ['kinds/files.mjs', 'lib/docdates.mjs', 'lib/zip.mjs', 'lib/placeholders.mjs'],
 };
 
 function* expand(root, entry) {

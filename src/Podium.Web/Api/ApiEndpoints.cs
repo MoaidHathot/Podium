@@ -127,6 +127,7 @@ public static partial class ApiEndpoints
                 AllowEmbedding = patch.AllowEmbedding ?? deck.AllowEmbedding,
                 Audience = patch.Audience ?? deck.Audience,
                 Viewers = patch.Viewers ?? deck.Viewers,
+                Join = patch.Join ?? deck.Join,
                 Title = string.IsNullOrWhiteSpace(patch.Title) ? deck.Title : patch.Title.Trim(),
                 Tags = tags ?? deck.Tags,
                 UpdatedAt = DateTimeOffset.UtcNow,
@@ -193,10 +194,12 @@ public static partial class ApiEndpoints
             return Results.Ok(deck);
         });
 
-        // Live sessions: Go live (freeze + join link + recording) / End (revoke + recap).
-        owner.MapPost("/decks/{slug}/sessions", async (string slug, StartSessionRequest req, SessionService sessions, DeckAccessService access, HttpContext http, CancellationToken ct) =>
+        // Live sessions: Go live (freeze + join link + recording) / End (revoke + recap). Going live opens the room; the
+        // talk's clock waits for the talk (first step forward, the join screen closing, Start) unless startClock says now.
+        owner.MapPost("/decks/{slug}/sessions", async (string slug, StartSessionRequest req, SessionService sessions, DeckAccessService access, IDeckStore decks, JoinInfoService joinInfo, HttpContext http, CancellationToken ct) =>
         {
-            var (session, error) = await sessions.StartAsync(slug, req.PlannedMinutes, req.HoldDeploys, req.Freeze ?? true, req.Title, ct, req.Audience, req.Rehearsal ?? false);
+            var joinSlide = await decks.GetAsync(slug, ct) is { } current ? (await joinInfo.FactsAsync(current, ct)).JoinSlide : null;
+            var (session, error) = await sessions.StartAsync(slug, req.PlannedMinutes, req.HoldDeploys, req.Freeze ?? true, req.Title, ct, req.Audience, req.Rehearsal ?? false, req.StartClock ?? false, joinSlide);
             if (session is null) return Results.Conflict(new { error });
             access.Invalidate(slug);
             var joinUrl = session.LinkId is null ? null : $"{http.Request.Scheme}://{http.Request.Host}/d/{slug}/?share={session.LinkId}";
@@ -449,10 +452,10 @@ public static partial class ApiEndpoints
     private static bool IsValidGitHubName(string s) => s.Length is > 0 and <= 100 && s.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_' or '.') && s != "." && s != "..";
 }
 
-public sealed record DeckPatch(Visibility? Visibility, Visibility? PdfVisibility, Visibility? PptxVisibility, bool? Pinned, bool? ExportPdf, bool? ExportPptx, string? Title, IReadOnlyList<string>? Tags, PptxViewer? PptxViewer = null, bool? StripNotesForViewers = null, string? Alias = null, bool? OfflineCache = null, bool? AllowEmbedding = null, AudienceSettings? Audience = null, ViewerSettings? Viewers = null);
+public sealed record DeckPatch(Visibility? Visibility, Visibility? PdfVisibility, Visibility? PptxVisibility, bool? Pinned, bool? ExportPdf, bool? ExportPptx, string? Title, IReadOnlyList<string>? Tags, PptxViewer? PptxViewer = null, bool? StripNotesForViewers = null, string? Alias = null, bool? OfflineCache = null, bool? AllowEmbedding = null, AudienceSettings? Audience = null, ViewerSettings? Viewers = null, JoinSettings? Join = null);
 public sealed record GrantRequest(string Login, bool Site = true, bool Pdf = false, bool Pptx = false, bool Present = false);
 public sealed record ShareLinkRequest(ArtifactKind Artifact, int? ExpiresInDays, string? Label, string? Passcode = null, int? MaxUses = null);
-public sealed record StartSessionRequest(int? PlannedMinutes, bool HoldDeploys, bool? Freeze, string? Title, AudienceSettings? Audience = null, bool? Rehearsal = null);
+public sealed record StartSessionRequest(int? PlannedMinutes, bool HoldDeploys, bool? Freeze, string? Title, AudienceSettings? Audience = null, bool? Rehearsal = null, bool? StartClock = null);
 public sealed record AudienceUpdateRequest(bool? Muted, AudienceSettings? Settings);
 public sealed record AccessDecisionRequest(bool Grant, bool Pdf = false, bool Pptx = false, bool Present = false);
 /// <summary>A talk matching a library search: where to go and why it matched.</summary>

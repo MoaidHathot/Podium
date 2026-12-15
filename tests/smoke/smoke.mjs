@@ -240,6 +240,8 @@ try {
   await remote.reload({ waitUntil: 'networkidle' }); await remote.waitForTimeout(1200);
   const countdown = await remote.locator('#countdown-big').innerText().catch(() => '');
   check('remote shows session countdown', /^44:\d\d$|^45:00$/.test(countdown), countdown);
+  // Going live opens the room; the countdown waits for the talk (the first step forward, the join screen closing, Start).
+  check('the countdown waits for the talk to begin', countdown === '45:00' && await remote.locator('#clock-start').isVisible(), countdown);
   const code = (await remote.locator('.join-code').textContent().catch(() => '') || '').trim(); // inside a collapsed <details>
   check('remote shows join code', /^[A-Z2-9]{3}-[A-Z2-9]{3}$/.test(code), code);
   // Library banner + the Remote shortcut route while live; the deck page carries the scan-to-open QR.
@@ -259,6 +261,12 @@ try {
   // Audience: the room member reacts, asks and votes from the bar; the remote moderates; the projector shows it.
   await joiner.waitForSelector('#podium-audience:not([hidden])', { timeout: 5000 }).catch(() => {});
   check('viewer sees the audience bar', (await joiner.locator('#podium-audience:not([hidden])').count()) === 1);
+  // The talk's links reach the room's phones as a sheet: tappable, unlike a URL on the projector.
+  await joiner.waitForSelector('#podium-audience .podium-abtn:has-text("Links"):not([hidden])', { timeout: 6000 }).catch(() => {});
+  await joiner.click('#podium-audience .podium-abtn:has-text("Links")').catch(() => {});
+  const roomLinks = await joiner.locator('#podium-sheet .podium-linklist a').evaluateAll((as) => as.map((a) => a.href)).catch(() => []);
+  check('the room gets the talk\'s links and its page in a sheet', roomLinks.includes('https://github.com/fixture/slides') && roomLinks.includes('https://example.test/docs/smoke') && roomLinks.some((h) => /\/talks\/fixture-slides-fixture$/.test(h)), roomLinks.join(' '));
+  await joiner.click('#podium-sheet .podium-sheet-head button').catch(() => {});
   await joiner.click('.podium-react[data-kind="clap"]'); await joiner.click('.podium-react[data-kind="clap"]');
   await remote.waitForFunction(() => /2/.test(document.querySelector('#aud-totals')?.textContent || ''), null, { timeout: 5000 }).catch(() => {});
   check('remote counts the reactions', /2/.test(await remote.locator('#aud-totals').innerText()), await remote.locator('#aud-totals').innerText());
@@ -320,6 +328,11 @@ try {
   check('viewer can still look back', (await joiner.evaluate(() => window.__podium.position().page)) === pBefore - 1);
   await joiner.click('#podium-live button'); await joiner.waitForTimeout(300);
 
+  // Nobody stepped forward while live, so the talk's clock is still waiting: Start on the remote begins it.
+  await remote.click('#clock-start');
+  await remote.waitForFunction(() => /^44:5\d$/.test(document.getElementById('countdown-big')?.textContent || ''), null, { timeout: 6000 }).catch(() => {});
+  check('Start on the remote begins the countdown', /^44:5\d$/.test(await remote.locator('#countdown-big').innerText()) && (await remote.locator('#clock-start').count()) === 0, await remote.locator('#countdown-big').innerText());
+
   // Ending from the phone: the room is told, and the owner's deck page (open on the desktop) notices on its own.
   await op.goto(`${base}/decks/fixture-deck`, { waitUntil: 'networkidle' });
   check('deck page shows the running session', (await op.locator('#session-end').count()) === 1);
@@ -341,6 +354,98 @@ try {
   await op.goto(`${base}/decks/fixture-deck`, { waitUntil: 'networkidle' });
   check('last tab is remembered', (await op.locator('.tab[aria-selected="true"]').getAttribute('data-tab')) === 'analytics');
   await op.request.patch(`${base}/api/decks/fixture-deck`, { headers: { 'x-podium-request': '1' }, data: { visibility: 'Public' } });
+
+  // ---- Join screen. A deck with a join slide of its own (the fixture's slide 3 carries Podium's placeholder QR, as
+  // the builder reports it): Shift+J goes there and back, and presenting windows cover the placeholder with the live QR.
+  // The fixture's page images are 1x1 px; give the slide the size a real page render has, so the overlay can be measured.
+  await presenter.addStyleTag({ content: '#podium-pages img.pp-slide { width: 960px !important; height: 540px !important; }' });
+  await presenter.keyboard.press('Shift+J');
+  await presenter.waitForFunction(() => window.__podium.position().page === 3, null, { timeout: 5000 }).catch(() => {});
+  check('Shift+J goes to the deck\'s own join slide', (await presenterPage()) === 3, String(await presenterPage()));
+  await presenter.waitForFunction(() => { const i = document.querySelector('.podium-phbox img'); return !!i && i.complete && i.naturalWidth > 0; }, null, { timeout: 5000 }).catch(() => {});
+  const overlay = await presenter.evaluate(() => {
+    const box = document.querySelector('.podium-phbox'), img = box && box.querySelector('img'), slide = document.querySelector('#podium-pages img.pp-slide');
+    if (!box || !img || !slide) return null;
+    const b = box.getBoundingClientRect(), s = slide.getBoundingClientRect();
+    return { src: img.getAttribute('src'), loaded: img.naturalWidth > 0, off: [b.left - (s.left + s.width * 0.6), b.top - (s.top + s.height * 0.2), b.width - s.width * 0.3, b.height - s.height * 0.5333].map((v) => Math.round(v * 10) / 10), text: box.textContent };
+  });
+  check('the live QR covers the placeholder where the builder found it', !!overlay && /qr\.svg\?join=1/.test(overlay.src) && overlay.loaded && overlay.off.every((v) => Math.abs(v) < 1.5), JSON.stringify(overlay));
+  check('the covered placeholder says it is not live yet', !!overlay && /not live yet/.test(overlay.text));
+  const room = await (await browser.newContext()).newPage();
+  room.on('pageerror', (e) => errors.push(`room: ${e.message}`));
+  await room.goto(`${base}/d/fixture-deck/1`, { waitUntil: 'networkidle' });
+  await room.waitForFunction(() => window.__podium && window.__podium.position().page === 3, null, { timeout: 5000 }).catch(() => {});
+  check('viewers on the join slide see it as designed (no overlay)', (await room.evaluate(() => window.__podium.position().page)) === 3 && (await room.locator('.podium-phbox').count()) === 0);
+  await presenter.keyboard.press('Shift+J');
+  await presenter.waitForFunction(() => window.__podium.position().page === 2, null, { timeout: 5000 }).catch(() => {});
+  check('Shift+J again returns to where the talk was', (await presenterPage()) === 2, String(await presenterPage()));
+  check('the overlay leaves with the join slide', (await presenter.locator('.podium-phbox').count()) === 0);
+  await room.context().close();
+
+  // The deck page says where the join slide is and which links the join screen shows (talk's first, then the deck's).
+  await op.goto(`${base}/decks/fixture-deck#join-settings`, { waitUntil: 'networkidle' });
+  check('deck page names the join slide found in the build', (await op.locator('.tab[aria-selected="true"]').getAttribute('data-tab')) === 'share' && /In the served build: slide 3\./.test(await op.locator('#join-own').textContent()));
+  await op.goto(`${base}/decks/fixture-deck-workshop#join-settings`, { waitUntil: 'networkidle' });
+  const panelLinks = await op.locator('#join-resources li a').allInnerTexts();
+  check('deck page lists the join screen\'s links in order', panelLinks.join('|') === 'Fixture repository|Smoke docs|Workshop exercises', panelLinks.join('|'));
+  check('deck page offers no placeholder for a deck without a join slide', /None in the served build\./.test(await op.locator('#join-own').textContent()));
+
+  // A deck without one gets Podium's join screen. Before going live it already renders, QR and all (the QR leads to
+  // the page where the room types a code), with a note: a rehearsal looks like the talk.
+  const proj = await owner.newPage();
+  proj.on('pageerror', (e) => errors.push(`projector: ${e.message}`));
+  await proj.goto(`${base}/d/fixture-deck-workshop/1`, { waitUntil: 'networkidle' });
+  await proj.waitForFunction(() => window.__podium && window.__podium.canSend === true, null, { timeout: 10000 }).catch(() => {});
+  await proj.keyboard.press('Shift+J');
+  await proj.waitForFunction(() => { const i = document.querySelector('#podium-joinscreen img.podium-jqr'); return !!i && i.complete && i.naturalWidth > 0; }, null, { timeout: 5000 }).catch(() => {});
+  check('Shift+J shows the join screen before going live, QR and all', await proj.evaluate(() => { const i = document.querySelector('#podium-joinscreen img.podium-jqr'); return !!i && i.naturalWidth > 0 && /qr\.svg\?join=1/.test(i.src); }));
+  const idleScreen = (await proj.locator('#podium-joinscreen').innerText().catch(() => '')).replace(/\s+/g, ' ');
+  check('the join screen says it is not live yet and points at the code page', /not live yet/i.test(idleScreen) && /\/j$/.test(await proj.locator('#podium-joinscreen .podium-jurl').innerText().catch(() => '')), idleScreen.slice(0, 200));
+  check('the join screen shows the links, the speaker and the talk page', /Fixture repository.*Smoke docs.*Workshop exercises/.test(idleScreen) && /Fixture Speaker/.test(idleScreen) && /talks\/fixture-slides-fixture/.test(idleScreen), idleScreen.slice(0, 300));
+  await proj.keyboard.press('Escape');
+  check('Escape closes the join screen', (await proj.locator('#podium-joinscreen').count()) === 0);
+
+  // The phone remote raises it on the projector; going live with it up swaps in the session's code (no reload) while
+  // the countdown waits; the room types the code at /j; closing the join screen is the talk beginning.
+  const remote2 = await owner.newPage();
+  remote2.on('pageerror', (e) => errors.push(`remote2: ${e.message}`));
+  await remote2.goto(`${base}/d/fixture-deck-workshop/remote`, { waitUntil: 'networkidle' }); await remote2.waitForTimeout(1000);
+  await remote2.click('#join');
+  await proj.waitForSelector('#podium-joinscreen', { timeout: 5000 }).catch(() => {});
+  check('Join on the remote raises the join screen on the projector', (await proj.locator('#podium-joinscreen').count()) === 1 && (await remote2.getAttribute('#join', 'aria-pressed')) === 'true');
+  const ws = await op.request.post(`${base}/api/decks/fixture-deck-workshop/sessions`, { headers: { 'x-podium-request': '1' }, data: { plannedMinutes: 30, holdDeploys: false, freeze: false } });
+  const rawCode = ws.ok() ? String((await ws.json()).session.joinCode || '') : '';
+  const wsCode = rawCode.length === 6 ? `${rawCode.slice(0, 3)}-${rawCode.slice(3)}` : rawCode; // as the room sees it
+  await proj.waitForFunction((c) => (document.querySelector('#podium-joinscreen .podium-jcode')?.textContent || '') === c, wsCode, { timeout: 6000 }).catch(() => {});
+  check('going live puts the session\'s code and short link on the join screen', !!wsCode && (await proj.locator('#podium-joinscreen .podium-jcode').innerText().catch(() => '')) === wsCode && (await proj.locator('#podium-joinscreen .podium-jurl').innerText().catch(() => '')).endsWith(`/j/${wsCode}`) && !/not live yet/i.test(await proj.locator('#podium-joinscreen').innerText().catch(() => '')), wsCode);
+  check('the join code fits its column, clear of the links beside it', await proj.evaluate(() => { const q = (s) => document.querySelector(`#podium-joinscreen ${s}`); const c = q('.podium-jcode'), u = q('.podium-jurl'), side = q('.podium-jside'); return c.scrollWidth <= c.clientWidth + 1 && !!side && Math.max(c.getBoundingClientRect().left + c.scrollWidth, u.getBoundingClientRect().right) <= side.getBoundingClientRect().left + 1; }));
+  await remote2.waitForSelector('#clock-start', { timeout: 5000 }).catch(() => {});
+  check('the countdown waits while the room settles in', (await remote2.locator('#countdown-big').innerText().catch(() => '')) === '30:00' && await remote2.locator('#clock-start').isVisible(), await remote2.locator('#countdown-big').innerText().catch(() => ''));
+  const typer = await (await browser.newContext()).newPage();
+  typer.on('pageerror', (e) => errors.push(`typer: ${e.message}`));
+  await typer.goto(`${base}/j`, { waitUntil: 'load' });
+  await typer.fill('#code', rawCode.toLowerCase());
+  await Promise.all([typer.waitForURL(/\/d\/fixture-deck-workshop\//, { timeout: 10000 }).catch(() => {}), typer.click('button[type="submit"]')]);
+  await typer.waitForFunction(() => window.__podium && window.__podium.connected, null, { timeout: 10000 }).catch(() => {});
+  check('the room joins by typing the code at /j', /\/d\/fixture-deck-workshop\//.test(typer.url()), typer.url());
+  check('the room\'s phones keep their slides under the join screen', (await typer.locator('#podium-joinscreen').count()) === 0);
+  // Placeholders an author puts in a deck (data-podium="qr" and friends): filled live on presenting windows only.
+  const author = () => { const d = document.createElement('div'); d.id = 'author-slide'; d.innerHTML = '<div data-podium="qr" style="width:200px">QR here</div><span data-podium="code">at the talk</span> <span data-podium="url"></span>'; document.body.appendChild(d); };
+  await proj.evaluate(author); await typer.evaluate(author);
+  await proj.waitForFunction(() => !!document.querySelector('#author-slide [data-podium="qr"] img'), null, { timeout: 5000 }).catch(() => {});
+  check('deck placeholders are filled live on presenting windows', await proj.evaluate((c) => { const s = document.getElementById('author-slide'); return /qr\.svg\?join=1/.test(s.querySelector('[data-podium="qr"] img')?.getAttribute('src') || '') && s.querySelector('[data-podium="code"]').textContent === c && s.querySelector('[data-podium="url"]').textContent.endsWith(`/j/${c}`); }, wsCode));
+  await typer.waitForTimeout(500);
+  check('viewers keep what the author wrote in a placeholder', await typer.evaluate(() => { const s = document.getElementById('author-slide'); return s.querySelector('[data-podium="qr"]').textContent === 'QR here' && s.querySelector('[data-podium="code"]').textContent === 'at the talk'; }));
+  await remote2.click('#join');
+  await remote2.waitForFunction(() => /^29:5\d$/.test(document.getElementById('countdown-big')?.textContent || ''), null, { timeout: 6000 }).catch(() => {});
+  check('closing the join screen starts the countdown', /^29:5\d$/.test(await remote2.locator('#countdown-big').innerText().catch(() => '')) && (await remote2.locator('#clock-start').count()) === 0 && (await proj.locator('#podium-joinscreen').count()) === 0, await remote2.locator('#countdown-big').innerText().catch(() => ''));
+  check('session.json says when the talk began', !!(await (await op.request.get(`${base}/d/fixture-deck-workshop/session.json`)).json()).clockStartedAt);
+  await op.request.post(`${base}/api/decks/fixture-deck-workshop/sessions/end?unfreeze=true`, { headers: { 'x-podium-request': '1' } });
+  await typer.waitForSelector('#podium-ended', { timeout: 5000 }).catch(() => {});
+  check('the typed-in room member is told the session ended', (await typer.locator('#podium-ended').count()) === 1);
+  await typer.context().close(); await remote2.close(); await proj.close();
+  const placeholderPng = await op.request.get(`${base}/j/placeholder.png`);
+  check('the placeholder QR downloads as a PNG', placeholderPng.ok() && placeholderPng.headers()['content-type'] === 'image/png' && (await placeholderPng.body()).subarray(1, 4).toString() === 'PNG');
 
   // Anonymous access rules.
   const r1 = await vp.request.get(`${base}/d/fixture-deck/notes.json`);

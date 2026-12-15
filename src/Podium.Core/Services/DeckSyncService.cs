@@ -153,6 +153,9 @@ public sealed partial class DeckSyncService(
                 StripNotesForViewers = folderConfig?.StripNotes ?? prev?.StripNotesForViewers ?? true,
                 Audience = folderConfig?.Audience ?? prev?.Audience ?? AudienceSettings.Default,
                 Viewers = folderConfig?.Viewers ?? prev?.Viewers ?? ViewerSettings.Default,
+                Join = folderConfig?.Join ?? prev?.Join ?? JoinSettings.Default,
+                // Resources live only in .podium.yml: a folder whose settings were re-read takes exactly what the file says now.
+                Resources = configs.ContainsKey(c.Path) ? folderConfig?.Resources ?? [] : prev?.Resources ?? [],
                 // Only declarative via .podium.yml (trusted repositories): a deck cannot grant itself scripts from the UI.
                 NpmScripts = source.Trusted && (folderConfig?.NpmScripts ?? prev?.NpmScripts ?? false),
                 LastCommitSha = last?.Sha ?? prev?.LastCommitSha ?? sha,

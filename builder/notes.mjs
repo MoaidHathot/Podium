@@ -1,6 +1,7 @@
 // Runs as the deck user (deck markdown is untrusted input to the parser). Produces, for a Slidev deck:
-//   notes.json : [{ index, title, note }]            speaker notes per page (hidden/disabled slides are skipped by the
-//                                                     parser so indexes match what the browser shows)
+//   notes.json : [{ index, title, note, podium? }]   speaker notes per page (hidden/disabled slides are skipped by the
+//                                                     parser so indexes match what the browser shows); podium: "join"
+//                                                     marks the slide the Join shortcut jumps to
 //   lint       : [{ path, line, level, message }]     deck-health findings with repository-relative positions
 //   text.json  : [{ index, title, text }]            plain slide text for search (markdown/HTML stripped), in slide numbering
 // Usage: node notes.mjs <deckDir> <entry> <repoDir> <deckPathInRepo> <outNotesJson> <outLintJson> <outTextJson>
@@ -35,11 +36,17 @@ for (const [path, md] of Object.entries(data.markdownFiles)) {
   for (const e of md.errors || []) finding(path, (e.row | 0) + 1, 'failure', String(e.message).slice(0, 400));
 }
 
+// The join slide: the one whose frontmatter says `podium: join`, else the first carrying a join QR placeholder
+// (<div data-podium="qr"> or the whole "join" block). Podium fills the placeholders live while presenting.
+const joinPlaceholder = /\bdata-podium\s*=\s*["'](?:qr|join)["']/;
+const joinSlide = data.slides.find((s) => (s.frontmatter || {}).podium === 'join') || data.slides.find((s) => joinPlaceholder.test(String(s.content || '')));
+
 const notes = data.slides.map((s) => ({
   index: s.index + 1,
   // Titles may carry inline HTML/markdown from the heading (<code>, <span class="grad">); the remote shows plain text.
   title: s.title ? plainText(s.title) || null : null,
   note: typeof s.note === 'string' && s.note.trim() ? s.note.trim() : null,
+  ...(joinSlide && s.index === joinSlide.index ? { podium: 'join' } : {}),
 }));
 
 // Asset references: markdown images, HTML img/video/source src, background/image frontmatter. Only local, relative
@@ -107,4 +114,4 @@ const text = data.slides.map((s) => ({ index: s.index + 1, title: s.title ? plai
 writeFileSync(outNotes, JSON.stringify(notes));
 writeFileSync(outLint, JSON.stringify(findings));
 if (outText) writeFileSync(outText, JSON.stringify(text));
-process.stdout.write(`notes: ${notes.filter((n) => n.note).length}/${notes.length} slides have notes; lint: ${findings.length} finding(s)\n`);
+process.stdout.write(`notes: ${notes.filter((n) => n.note).length}/${notes.length} slides have notes; lint: ${findings.length} finding(s)${joinSlide ? `; join slide: ${joinSlide.index + 1}` : ''}\n`);

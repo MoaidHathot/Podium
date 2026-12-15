@@ -40,7 +40,7 @@ public class SessionServiceTests
     public async Task Start_freezes_mints_a_join_link_and_end_revokes_it_with_a_recap()
     {
         await SeedAsync();
-        var (session, error) = await _svc.StartAsync("talk", plannedMinutes: 30, holdDeploys: true, freeze: true, title: " My talk ");
+        var (session, error) = await _svc.StartAsync("talk", plannedMinutes: 30, holdDeploys: true, freeze: true, title: " My talk ", startClock: true);
         Assert.Null(error);
         Assert.NotNull(session);
         Assert.Equal("My talk", session!.Title);
@@ -158,6 +158,71 @@ public class SessionServiceTests
         await _svc.EndAsync("a", "manual", false);
         Assert.Single(await _svc.HoldingDeploysAsync());
         Assert.Equal("c", (await _svc.HoldingDeploysAsync())[0].DeckSlug);
+    }
+
+    [Fact]
+    public async Task Going_live_opens_the_room_and_the_talk_clock_starts_with_the_first_step_forward()
+    {
+        await SeedAsync();
+        var changes = new List<Session>();
+        _recorders.OnSessionChanged = s => { changes.Add(s); return Task.CompletedTask; };
+        var (session, _) = await _svc.StartAsync("talk", plannedMinutes: 30, holdDeploys: false, freeze: false, title: null);
+        Assert.Null(session!.ClockStartedAt);
+
+        // The room settles in: the presenter shows a later slide, steps back to the title; none of that is the talk.
+        var t0 = DateTimeOffset.UtcNow;
+        await _recorders.RecordPositionAsync("talk", 3, 0, t0);
+        await _recorders.RecordPositionAsync("talk", 1, 0, t0.AddSeconds(20));
+        Assert.Null((await _sessions.GetAsync("talk", session.Id))!.ClockStartedAt);
+
+        // The first step forward (here a click on the title slide) is the talk beginning; everyone hears about it.
+        await _recorders.RecordPositionAsync("talk", 1, 1, t0.AddSeconds(300));
+        Assert.Equal(t0.AddSeconds(300), (await _sessions.GetAsync("talk", session.Id))!.ClockStartedAt);
+        Assert.Equal(t0.AddSeconds(300), changes.Last().ClockStartedAt);
+        await _recorders.RecordPositionAsync("talk", 2, 0, t0.AddSeconds(360));
+        // Later starts change nothing.
+        Assert.Equal(t0.AddSeconds(300), (await _svc.StartClockAsync("talk"))!.ClockStartedAt);
+
+        // Pacing covers the talk only: slide 1 from the click on, nothing from the minutes before.
+        var ended = (await _svc.EndAsync("talk", "manual", unfreeze: false))!;
+        Assert.Equal(60, ended.Recap!.SecondsPerSlide[1]);
+        Assert.DoesNotContain(3, ended.Recap.SecondsPerSlide.Keys);
+    }
+
+    [Fact]
+    public async Task Stepping_onto_the_join_slide_keeps_the_clock_waiting_and_leaving_it_starts_the_talk()
+    {
+        await SeedAsync();
+        var (session, _) = await _svc.StartAsync("talk", 45, false, false, null, joinSlide: 12);
+        Assert.Equal(12, session!.JoinSlide);
+        var t0 = DateTimeOffset.UtcNow;
+        await _recorders.RecordPositionAsync("talk", 1, 0, t0);
+        await _recorders.RecordPositionAsync("talk", 12, 0, t0.AddSeconds(5));   // Join: forward, but onto the join slide
+        Assert.Null((await _sessions.GetAsync("talk", session.Id))!.ClockStartedAt);
+        await _recorders.RecordPositionAsync("talk", 1, 0, t0.AddSeconds(600));  // back to the title: the talk begins
+        Assert.Equal(t0.AddSeconds(600), (await _sessions.GetAsync("talk", session.Id))!.ClockStartedAt);
+    }
+
+    [Fact]
+    public async Task The_clock_starts_at_go_live_or_on_demand_and_overtime_counts_from_it()
+    {
+        await SeedAsync("now"); await SeedAsync("later");
+        var (now, _) = await _svc.StartAsync("now", 30, false, false, null, startClock: true);
+        Assert.Equal(now!.StartedAt, now.ClockStartedAt);
+        var (later, _) = await _svc.StartAsync("later", 10, false, false, null);
+        Assert.Null(later!.ClockStartedAt);
+        var started = (await _svc.StartClockAsync("later"))!;
+        Assert.NotNull(started.ClockStartedAt);
+        Assert.Null(await _svc.StartClockAsync("nothing-live"));
+
+        // Overtime runs from the talk's clock: an hour of open doors before a 10-minute talk that began 5 minutes ago is fine.
+        _opts.OvertimeGrace = TimeSpan.FromMinutes(30);
+        await _sessions.UpsertAsync(started with { StartedAt = DateTimeOffset.UtcNow.AddMinutes(-60), ClockStartedAt = DateTimeOffset.UtcNow.AddMinutes(-5), LastPresenterSeenAt = DateTimeOffset.UtcNow });
+        Assert.Equal(0, await _svc.SweepAsync(_ => 1));
+        // ...while the same talk started 45 minutes ago has overrun its 10 minutes by more than the grace.
+        await _sessions.UpsertAsync((await _sessions.GetAsync("later", started.Id))! with { ClockStartedAt = DateTimeOffset.UtcNow.AddMinutes(-45) });
+        Assert.Equal(1, await _svc.SweepAsync(_ => 1));
+        Assert.Equal("overtime", (await _sessions.GetAsync("later", started.Id))!.EndReason);
     }
 
     [Fact]

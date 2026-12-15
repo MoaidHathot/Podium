@@ -49,9 +49,15 @@ test('a change touches only the kinds that use the file', () => {
     assert.notEqual(afterImages.presenterm, afterAddon.presenterm);
     for (const k of ['slidev', 'static', 'powerpoint', 'pdf']) assert.equal(afterImages[k], afterAddon[k]);
 
+    // The join placeholder detector runs on PowerPoint and PDF pages only.
+    writeFileSync(join(dir, 'lib', 'placeholders.mjs'), readFileSync(join(dir, 'lib', 'placeholders.mjs'), 'utf8') + '\n// change');
+    const afterPlaceholders = fingerprints(dir);
+    for (const k of ['powerpoint', 'pdf']) assert.notEqual(afterPlaceholders[k], afterImages[k], `${k} must change for a detector edit`);
+    for (const k of ['slidev', 'presenterm', 'static']) assert.equal(afterPlaceholders[k], afterImages[k], `${k} must not change for a detector edit`);
+
     writeFileSync(join(dir, 'lib', 'shared.mjs'), readFileSync(join(dir, 'lib', 'shared.mjs'), 'utf8') + '\n// change');
     const afterShared = fingerprints(dir);
-    for (const k of Object.keys(base)) assert.notEqual(afterShared[k], afterImages[k], `${k} must change for a shared edit`);
+    for (const k of Object.keys(base)) assert.notEqual(afterShared[k], afterPlaceholders[k], `${k} must change for a shared edit`);
 
     // CRLF checkouts hash the same as LF ones.
     writeFileSync(join(dir, 'kinds', 'static.mjs'), readFileSync(join(dir, 'kinds', 'static.mjs'), 'utf8').replace(/\n/g, '\r\n'));

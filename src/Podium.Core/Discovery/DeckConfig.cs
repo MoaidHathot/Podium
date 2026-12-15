@@ -18,11 +18,20 @@ namespace Podium.Core.Discovery;
 /// viewers:
 ///   presenterView: false   # non-presenters may open the presenter view / notes viewer
 ///   browseAhead: false     # while live, non-presenters may move past your slide
+/// join:                    # the join screen (Shift+J, or Join on the phone remote)
+///   resources: true        # list the resources below (and the talk's ## Resources)
+///   talkPage: true         # a second QR to the talk's public page
+///   speaker: true          # your name and photo from speaker.md
+/// resources:               # links for the room: title/url/note, a markdown link, or a bare URL
+///   - title: Demo repository
+///     url: https://github.com/you/demo
+///     note: everything from the live demos
+///   - "[Docs](https://example.com/docs)"
 /// talk: my-talk-id         # this deck is a variant of the talk whose abstract.md lives in another folder
 /// entry: 2025_11_18.md     # presenterm: which markdown file the plain deck URL serves (default: newest dated file)
 /// </code>
 /// </summary>
-public sealed record DeckConfig(string? Title, string? Alias, IReadOnlyList<string>? Tags, bool? ExportPdf, bool? ExportPptx, bool? StripNotes, Visibility? Visibility, bool? NpmScripts, AudienceSettings? Audience = null, ViewerSettings? Viewers = null, string? Talk = null, string? Entry = null)
+public sealed record DeckConfig(string? Title, string? Alias, IReadOnlyList<string>? Tags, bool? ExportPdf, bool? ExportPptx, bool? StripNotes, Visibility? Visibility, bool? NpmScripts, AudienceSettings? Audience = null, ViewerSettings? Viewers = null, string? Talk = null, string? Entry = null, JoinSettings? Join = null, IReadOnlyList<Resource>? Resources = null)
 {
     public static readonly string[] FileNames = [".podium.yml", ".podium.yaml", "podium.yml"];
 
@@ -75,9 +84,48 @@ public sealed record DeckConfig(string? Title, string? Alias, IReadOnlyList<stri
             var talkRef = Str("talk") is { } talkRaw && Core.Slug.Normalize(talkRaw) is { Length: >= 2 } talkNorm ? talkNorm : null;
             var entry = Str("entry")?.Trim();
             if (entry is not null && (entry.Length > 200 || entry.Contains('/') || entry.Contains('\\') || !entry.EndsWith(".md", StringComparison.OrdinalIgnoreCase))) entry = null;
-            return new DeckConfig(string.IsNullOrEmpty(title) ? null : title.Length > 200 ? title[..200] : title, alias, tags, Bool("exportPdf") ?? Bool("export_pdf"), Bool("exportPptx") ?? Bool("export_pptx"), Bool("stripNotes") ?? Bool("strip_notes"), vis, Bool("npmScripts") ?? Bool("npm_scripts"), audience, viewers, talkRef, entry);
+            JoinSettings? join = null;
+            if (map.Children.TryGetValue(new YamlScalarNode("join"), out var jn))
+            {
+                if (jn is YamlMappingNode jm)
+                {
+                    string? JStr(params string[] keys) { foreach (var k in keys) if (jm.Children.TryGetValue(new YamlScalarNode(k), out var v) && v is YamlScalarNode s) return s.Value; return null; }
+                    bool JBool(bool fallback, params string[] keys) => JStr(keys) is { } v ? ParseBool(v) : fallback;
+                    var dj = JoinSettings.Default;
+                    join = new JoinSettings(JBool(dj.Resources, "resources"), JBool(dj.TalkPage, "talkPage", "talk_page"), JBool(dj.Speaker, "speaker"));
+                }
+                else if (jn is YamlScalarNode jsc && !ParseBool(jsc.Value ?? ""))
+                {
+                    // `join: false` keeps the join screen to the QR, code and link.
+                    join = new JoinSettings(false, false, false);
+                }
+            }
+            IReadOnlyList<Resource>? resources = null;
+            if (map.Children.TryGetValue(new YamlScalarNode("resources"), out var rn) && rn is YamlSequenceNode rs)
+            {
+                var list = new List<Resource>();
+                foreach (var item in rs.Children)
+                {
+                    var r = item switch
+                    {
+                        YamlMappingNode im => ResourceList.Create(MapStr(im, "title", "name"), MapStr(im, "url", "href", "link"), MapStr(im, "note", "description")),
+                        YamlScalarNode isc => ResourceList.FromItem(isc.Value),
+                        _ => null,
+                    };
+                    if (r is not null) list.Add(r);
+                    if (list.Count >= ResourceList.Max) break;
+                }
+                resources = list;
+            }
+            return new DeckConfig(string.IsNullOrEmpty(title) ? null : title.Length > 200 ? title[..200] : title, alias, tags, Bool("exportPdf") ?? Bool("export_pdf"), Bool("exportPptx") ?? Bool("export_pptx"), Bool("stripNotes") ?? Bool("strip_notes"), vis, Bool("npmScripts") ?? Bool("npm_scripts"), audience, viewers, talkRef, entry, join, resources);
         }
         catch (YamlDotNet.Core.YamlException) { return null; }
+    }
+
+    private static string? MapStr(YamlMappingNode map, params string[] keys)
+    {
+        foreach (var k in keys) if (map.Children.TryGetValue(new YamlScalarNode(k), out var v) && v is YamlScalarNode s) return s.Value;
+        return null;
     }
 
     private static bool ParseBool(string v) => v.Equals("true", StringComparison.OrdinalIgnoreCase) || v == "1" || v.Equals("yes", StringComparison.OrdinalIgnoreCase) || v.Equals("on", StringComparison.OrdinalIgnoreCase);

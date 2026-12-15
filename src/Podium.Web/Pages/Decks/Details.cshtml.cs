@@ -5,12 +5,18 @@ using Podium.Core.Models;
 
 namespace Podium.Web.Pages.Decks;
 
-public sealed class DetailsModel(IDeckStore decks, ISourceStore sources, IBuildStore builds, IGrantStore grants, IShareLinkStore links, IViewHistoryStore views, ISessionStore sessions, IAccessRequestStore accessRequests, IAuditStore audit, ITalkStore talks, Microsoft.Extensions.Options.IOptions<Podium.Web.Configuration.PodiumOptions> options) : PageModel
+public sealed class DetailsModel(IDeckStore decks, ISourceStore sources, IBuildStore builds, IGrantStore grants, IShareLinkStore links, IViewHistoryStore views, ISessionStore sessions, IAccessRequestStore accessRequests, IAuditStore audit, ITalkStore talks, Podium.Web.Serving.JoinInfoService joinInfo, Microsoft.Extensions.Options.IOptions<Podium.Web.Configuration.PodiumOptions> options) : PageModel
 {
     public IReadOnlyList<AuditEntry> Activity { get; private set; } = [];
     public IReadOnlyList<AccessRequest> PendingRequests { get; private set; } = [];
     public IReadOnlyList<Session> Sessions { get; private set; } = [];
     public Session? LiveSession => Sessions.FirstOrDefault(s => s.EndedAt is null && s.Id == Deck.LiveSessionId);
+    /// <summary>The join screen's resources (talk, deck, today's event), whether they are shown or not.</summary>
+    public IReadOnlyList<Resource> JoinResources { get; private set; } = [];
+    /// <summary>The talk's public page when the talk is public (what the join screen's second QR opens).</summary>
+    public string? JoinTalkPage { get; private set; }
+    /// <summary>Where the Join shortcut goes in the served build (a slide you designed), and its placeholder boxes.</summary>
+    public Podium.Web.Serving.JoinFacts JoinFacts { get; private set; } = Podium.Web.Serving.JoinFacts.None;
     public IReadOnlyList<ViewEvent> RecentViews { get; private set; } = [];
     public int Views7d { get; private set; }
     public int Views30d { get; private set; }
@@ -57,6 +63,10 @@ public sealed class DetailsModel(IDeckStore decks, ISourceStore sources, IBuildS
             Siblings = siblings;
             DeckSubmissions = talk.Submissions.Where(s => s.DeckSlug == slug || s.SessionDeckSlug == slug).OrderByDescending(s => s.Date).ToList();
         }
+        var day = DateOnly.FromDateTime((LiveSession?.StartedAt ?? DateTimeOffset.UtcNow).UtcDateTime);
+        JoinResources = joinInfo.Resources(deck, Talk, Talk is null ? null : Podium.Web.Serving.JoinInfoService.MatchSubmission(Talk, deck, day));
+        JoinTalkPage = joinInfo.TalkPageUrl(Talk);
+        JoinFacts = await joinInfo.FactsAsync(deck, ct);
         var now = DateTimeOffset.UtcNow;
         Views7d = RecentViews.Count(v => v.At > now.AddDays(-7));
         Views30d = RecentViews.Count(v => v.At > now.AddDays(-30));

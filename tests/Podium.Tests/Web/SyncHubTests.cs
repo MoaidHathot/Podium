@@ -296,6 +296,68 @@ public sealed class SyncHubTests(PodiumWebFactory app)
     }
 
     [Fact]
+    public async Task Join_screen_is_relayed_and_closing_it_or_a_clock_command_or_a_step_forward_starts_the_talk()
+    {
+        var owner = await OwnerCookieAsync();
+        var api = await app.OwnerClientAsync();
+        async Task<(Deck Deck, WebSocket Presenter)> LiveAsync(string slug)
+        {
+            var deck = await app.SeedDeckAsync(slug, Visibility.Public);
+            var presenter = await ConnectAsync(deck.Slug, owner);
+            await ReceiveUntilAsync(presenter, "hello");
+            await SendAsync(presenter, new { t = "hi", role = "play" });
+            Assert.Equal(System.Net.HttpStatusCode.OK, (await api.PostAsJsonAsync($"/api/decks/{deck.Slug}/sessions", new { plannedMinutes = 30, holdDeploys = false, freeze = false })).StatusCode);
+            var opened = await ReceiveUntilAsync(presenter, "session");
+            Assert.True(opened.RootElement.GetProperty("live").GetBoolean());
+            Assert.Equal(JsonValueKind.Null, opened.RootElement.GetProperty("clockStartedAt").ValueKind); // the room is open, the talk has not begun
+            return (deck, presenter);
+        }
+        async Task<JsonDocument> ClockStartedAsync(WebSocket presenter)
+        {
+            JsonDocument s;
+            do { s = await ReceiveUntilAsync(presenter, "session"); } while (s.RootElement.GetProperty("clockStartedAt").ValueKind == JsonValueKind.Null);
+            return s;
+        }
+
+        // 1. The join screen goes to the room (replayed to newcomers); a blackout after it does not start the talk, closing it does.
+        var (a, presenterA) = await LiveAsync("sync-join-deck");
+        using (presenterA)
+        {
+            using var viewer = await ConnectAsync(a.Slug, null);
+            await ReceiveUntilAsync(viewer, "hello");
+            await SendAsync(presenterA, new { t = "screen", mode = "join" });
+            Assert.Equal("join", (await ReceiveUntilAsync(viewer, "screen")).RootElement.GetProperty("mode").GetString());
+            using var late = await ConnectAsync(a.Slug, null);
+            await ReceiveUntilAsync(late, "hello");
+            Assert.Equal("join", (await ReceiveUntilAsync(late, "screen")).RootElement.GetProperty("mode").GetString());
+            await SendAsync(presenterA, new { t = "screen", mode = "none" });
+            Assert.NotEqual(JsonValueKind.Null, (await ClockStartedAsync(presenterA)).RootElement.GetProperty("clockStartedAt").ValueKind);
+            await api.PostAsync($"/api/decks/{a.Slug}/sessions/end?unfreeze=true", null);
+        }
+
+        // 2. Start on the remote (or in the HUD).
+        var (b, presenterB) = await LiveAsync("sync-clock-deck");
+        using (presenterB)
+        {
+            await SendAsync(presenterB, new { t = "clock", op = "start" });
+            await ClockStartedAsync(presenterB);
+            await api.PostAsync($"/api/decks/{b.Slug}/sessions/end?unfreeze=true", null);
+        }
+
+        // 3. The first step forward.
+        var (c, presenterC) = await LiveAsync("sync-step-deck");
+        using (presenterC)
+        {
+            await SendAsync(presenterC, new { t = "info", page = 1, total = 10, clicks = 0, clicksTotal = 0 });
+            await SendAsync(presenterC, new { t = "info", page = 2, total = 10, clicks = 0, clicksTotal = 0 });
+            await ClockStartedAsync(presenterC);
+            var state = await api.GetFromJsonAsync<JsonElement>($"/d/{c.Slug}/session.json");
+            Assert.NotEqual(JsonValueKind.Null, state.GetProperty("clockStartedAt").ValueKind);
+            await api.PostAsync($"/api/decks/{c.Slug}/sessions/end?unfreeze=true", null);
+        }
+    }
+
+    [Fact]
     public async Task Revoking_a_share_link_disconnects_the_viewers_it_admitted()
     {
         var deck = await app.SeedDeckAsync("sync-revoke-deck");

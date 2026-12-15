@@ -12,11 +12,13 @@ namespace Podium.Web.Serving;
 
 /// <summary>
 /// Podium-generated presenter tooling (never author code, so always served from the main origin):
-///   /d/{slug}/qr.svg      QR code of the deck URL (same access rules as the deck itself)
+///   /d/{slug}/qr.svg      QR code of the deck URL (same access rules as the deck); join / remote / talk / resource QRs
 ///   /d/{slug}/remote      phone remote for presenters (owner / Present grantees)
 ///   /d/{slug}/notes.json  speaker notes per slide, presenters only; the audience's site variant has them stripped
+///   /d/{slug}/join.json   the join screen's content (code for presenters; title, speaker, resources for everyone)
 ///   /d/{slug}/slides.jpg  all slides tiled into one image (+ /slides.json geometry); follows the site's visibility
 ///   /d/{slug}/_podium/previews/{n}.jpg  one slide at 960 px for the remote's current/next view; presenters only
+///   /j, /j/{code}         the room types a code / follows a join link; /j/placeholder.svg|png for designed slides
 /// </summary>
 public static class PresenterToolsEndpoints
 {
@@ -31,10 +33,11 @@ public static class PresenterToolsEndpoints
 
     public static IEndpointRouteBuilder MapPresenterTools(this IEndpointRouteBuilder app)
     {
-        // QR of the deck URL (same access rules as the deck). With ?join=1 and a live session, presenters get a QR of
-        // the short join URL instead, which admits the room without sign-in for as long as the session runs. With
-        // ?remote=1 presenters get a QR of the phone remote (the phone still signs in; the QR only saves the typing).
-        app.MapGet("/d/{slug}/qr.svg", async (string slug, [FromQuery] string? join, [FromQuery] string? remote, HttpContext http, DeckAccessService access, CallerResolver callers, SessionService sessions, Microsoft.Extensions.Options.IOptions<Configuration.PodiumOptions> options, CancellationToken ct) =>
+        // QR of the deck URL (same access rules as the deck). With ?join=1 presenters get a QR of the session's short join
+        // URL; before going live, of the page where the room types a code, so the join screen looks the same in a
+        // rehearsal. With ?remote=1 presenters get a QR of the phone remote (the phone still signs in; the QR only saves
+        // the typing). ?talk=1 is the talk's public page and ?resource=N the deck's Nth resource (join screen extras).
+        app.MapGet("/d/{slug}/qr.svg", async (string slug, [FromQuery] string? join, [FromQuery] string? remote, [FromQuery] string? talk, [FromQuery] int? resource, HttpContext http, DeckAccessService access, CallerResolver callers, SessionService sessions, JoinInfoService joinInfo, Microsoft.Extensions.Options.IOptions<Configuration.PodiumOptions> options, CancellationToken ct) =>
         {
             var caller = callers.Resolve(http.User);
             var result = await access.EvaluateAsync(http, slug, ArtifactKind.Site, caller, ct);
@@ -46,20 +49,63 @@ public static class PresenterToolsEndpoints
             {
                 if (!result.CanPresent) return Results.NotFound();
                 var live = await sessions.GetLiveAsync(slug, ct);
-                if (live?.JoinCode is null) return Results.NotFound();
-                url = SessionService.JoinUrl(options.Value.PublicBaseUrl, live.JoinCode);
+                url = live?.JoinCode is { } code ? SessionService.JoinUrl(options.Value.PublicBaseUrl, code) : joinInfo.GenericJoinUrl;
             }
             else if (remote is "1" or "true")
             {
                 if (!result.CanPresent) return Results.NotFound();
                 url = $"{options.Value.PublicBaseUrl.ToString().TrimEnd('/')}/d/{slug}/remote";
             }
-            using var generator = new QRCodeGenerator();
-            using var data = generator.CreateQrCode(url, QRCodeGenerator.ECCLevel.M);
-            var svg = new SvgQRCode(data).GetGraphic(8, "#0b0d12", "#ffffff", drawQuietZones: true);
+            else if (talk is "1" or "true")
+            {
+                if (await joinInfo.TalkPageUrlAsync(result.Deck, ct) is not { } page) return Results.NotFound();
+                url = page;
+            }
+            else if (resource is { } n)
+            {
+                var resources = await joinInfo.ResourcesAsync(result.Deck, ct);
+                if (n < 1 || n > resources.Count) return Results.NotFound();
+                url = resources[n - 1].Url;
+            }
             http.Response.Headers[HeaderNames.CacheControl] = presenterOnly ? "private, no-store" : "private, max-age=3600";
-            return Results.Content(svg, "image/svg+xml; charset=utf-8");
+            return Results.Content(QrSvg(url), "image/svg+xml; charset=utf-8");
         }).RequireRateLimiting("probe");
+
+        // Join info for the join screen, the deck's join placeholders and the room's Links sheet. Presenters get the
+        // code; viewers what may be handed to the room. Not rate limited: a whole room behind one address loads it at
+        // once (the talk and speaker lookups behind it are cached).
+        app.MapGet("/d/{slug}/join.json", async (string slug, HttpContext http, DeckAccessService access, CallerResolver callers, JoinInfoService joinInfo, CancellationToken ct) =>
+        {
+            var caller = callers.Resolve(http.User);
+            var result = await access.EvaluateAsync(http, slug, ArtifactKind.Site, caller, ct);
+            if (result.Deck is null || result.Decision != AccessDecision.Allow) return Results.NotFound();
+            http.Response.Headers[HeaderNames.CacheControl] = "private, no-store";
+            return Results.Ok(await joinInfo.PayloadAsync(result.Deck, result.CanPresent, ct));
+        });
+
+        // The page behind the generic join QR: the room types the code shown on the screen. ?code= jumps straight in.
+        app.MapGet("/j", (HttpContext http, [FromQuery] string? code) =>
+        {
+            http.Response.Headers[HeaderNames.CacheControl] = "no-store";
+            if (SessionService.NormalizeJoinCode(code) is { } c) return Results.Redirect($"/j/{SessionService.FormatJoinCode(c)}");
+            return Results.Content(JoinCodePage(retry: !string.IsNullOrWhiteSpace(code)), "text/html; charset=utf-8");
+        }).RequireRateLimiting("join");
+
+        // Podium's placeholder QR for slides you design yourself (PowerPoint, PDF): the builder finds it on the rendered
+        // page and the viewer covers it with the live join QR. On its own it leads to the "type the code" page.
+        app.MapGet("/j/placeholder.svg", (HttpContext http, JoinInfoService joinInfo) =>
+        {
+            http.Response.Headers[HeaderNames.CacheControl] = "public, max-age=86400";
+            return Results.Content(QrSvg(joinInfo.PlaceholderUrl), "image/svg+xml; charset=utf-8");
+        });
+        app.MapGet("/j/placeholder.png", (HttpContext http, JoinInfoService joinInfo) =>
+        {
+            using var generator = new QRCodeGenerator();
+            using var data = generator.CreateQrCode(joinInfo.PlaceholderUrl, QRCodeGenerator.ECCLevel.M);
+            http.Response.Headers[HeaderNames.CacheControl] = "public, max-age=86400";
+            http.Response.Headers.ContentDisposition = "inline; filename=\"podium-join-qr.png\"";
+            return Results.Bytes(new PngByteQRCode(data).GetGraphic(24, drawQuietZones: true), "image/png");
+        });
 
         // One tap from the phone's home screen: the remote of the deck that is live right now, else of the deck most
         // recently presented by this person, else the library. Owner only (it looks across every deck).
@@ -115,6 +161,7 @@ public static class PresenterToolsEndpoints
                 live = live is not null,
                 id = live?.Id,
                 startedAt = live?.StartedAt,
+                clockStartedAt = live?.ClockStartedAt,
                 plannedMinutes = live?.PlannedMinutes,
                 holdDeploys = live?.HoldDeploys,
                 joinCode = live?.JoinCode is { } jc ? SessionService.FormatJoinCode(jc) : null,
@@ -259,6 +306,28 @@ public static class PresenterToolsEndpoints
             entityTag: file.ETag is null ? null : new EntityTagHeaderValue(DeckServingEndpoints.QuoteEtag(file.ETag)));
     }
 
+    private static string QrSvg(string url)
+    {
+        using var generator = new QRCodeGenerator();
+        using var data = generator.CreateQrCode(url, QRCodeGenerator.ECCLevel.M);
+        return new SvgQRCode(data).GetGraphic(8, "#0b0d12", "#ffffff", drawQuietZones: true);
+    }
+
+    private static string JoinCodePage(bool retry) => $$"""
+        <!doctype html>
+        <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex">
+        <title>Join a talk</title><link rel="stylesheet" href="/css/podium.css"></head>
+        <body class="centered"><main class="card" style="max-width:24rem; margin:10vh auto; padding:1.5rem">
+        <h1 style="font-size:1.2rem; margin:0 0 .4rem">Join the talk</h1>
+        <p class="muted" style="margin:0 0 1rem">Type the code shown on the screen. It works while the talk is live.</p>
+        {{(retry ? "<p class=\"error\" role=\"alert\">That is not a code. It looks like ABC-123.</p>" : "")}}
+        <form method="get" action="/j">
+          <label for="code" class="faint">Code</label>
+          <input class="input" id="code" name="code" required maxlength="12" autocomplete="off" autocapitalize="characters" spellcheck="false" autofocus placeholder="ABC-123" style="width:100%; margin:.3rem 0 .8rem; font-family:ui-monospace,Consolas,monospace; font-size:1.4rem; letter-spacing:.15em; text-transform:uppercase">
+          <button class="btn btn-primary" type="submit">Join</button>
+        </form></main></body></html>
+        """;
+
     private static string JoinEndedPage() => """
         <!doctype html>
         <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex">
@@ -386,6 +455,7 @@ public static class PresenterToolsEndpoints
                 <button class="small" id="laser" aria-pressed="false" title="Laser pointer: drag on the slide above">◉ Laser</button>
                 <button class="small" id="black" aria-pressed="false">■ Black</button>
                 <button class="small" id="message">💬 Message</button>
+                <button class="small" id="join" aria-pressed="false" title="The join screen on the projector: QR, code and links (or your own join slide)">▦ Join</button>
                 <button class="small" id="lock" title="Lock the controls (hold to unlock)">🔒 Lock</button>
               </div>
               <div class="row" id="timer-row">
@@ -408,7 +478,7 @@ public static class PresenterToolsEndpoints
                 <details class="aud-history" id="aud-history" hidden><summary id="aud-history-summary">Earlier polls</summary><ul id="aud-history-list"></ul></details>
                 <ul class="aud-questions" id="aud-questions"></ul>
               </section>
-              <div class="hint" id="hint">Drives every open instance of this deck (audience view, projector). Keyboard: ← → Space, B black, G go to, L laser, T timer, V layout.</div>
+              <div class="hint" id="hint">Drives every open instance of this deck (audience view, projector). Keyboard: ← → Space, B black, G go to, J join screen, L laser, T timer, V layout.</div>
             </main>
             <div class="locked" id="locked" hidden>
               <div class="locked-clock" id="locked-clock"></div>
@@ -421,8 +491,9 @@ public static class PresenterToolsEndpoints
             <dialog id="message-dialog"><form method="dialog"><label>Message for the audience<input id="message-text" maxlength="300" placeholder="Demo in progress, back in a minute"></label><div class="row"><button class="small" value="show">Show</button><button class="small" value="clear">Clear</button><button class="small" value="cancel">Cancel</button></div></form></dialog>
             <dialog id="golive-dialog"><form method="dialog">
               <strong>Go live</strong>
-              <p class="dialog-hint">Freezes the served version, gives the room a join code (no sign-in needed) and starts the countdown. Ends by itself 15 minutes after the last presenter disconnects.</p>
+              <p class="dialog-hint">Freezes the served version and gives the room a join code (no sign-in needed). The countdown starts with the talk: your first step forward, or closing the join screen. Ends by itself 15 minutes after the last presenter disconnects.</p>
               <label>Planned length (minutes)<input id="golive-minutes" type="number" min="1" max="600" inputmode="numeric" value="45"></label>
+              <label class="check"><input type="checkbox" id="golive-clock"> Start the countdown now</label>
               <label class="check"><input type="checkbox" id="golive-freeze" checked> Freeze the deck while live</label>
               <label class="check"><input type="checkbox" id="golive-hold"> Hold Podium deployments while live</label>
               <label class="check"><input type="checkbox" id="golive-rehearsal"> This is a rehearsal</label>

@@ -24,9 +24,10 @@ Storage: Blob (artifacts, one container per build) + Table (index). Managed iden
 - **Access control** per deck *and* per artifact: Private, Link (revocable signed URLs), Shared (specific GitHub users), Public.
 - **Discovery**: one library across all connected repositories; `/` focuses search.
 - **Cross-device presenter sync for every kind**: Slidev decks get a tiny addon at build time; presenterm exports and the PowerPoint/PDF viewer get a server-served adapter. Any instance opened by you (or a *Present* grantee) drives every other open instance through a WebSocket relay; viewers follow. Commands run exactly once, on the presenter view when one is open, so two windows never both execute "next". Clickers work as plain keyboard input.
-- **Phone remote** at `/d/<slug>/remote` (scan the QR on the deck page or in the presenter view): the current and the next slide side by side with a one-tap switch above them for which one is large (*Next* by default, *Current* or *Both*; `V` cycles; remembered per phone), drawn from sharp per-slide previews, with a "+2 clicks" badge while the current slide still has click steps; speaker notes (adjustable size), a go-to grid, an agenda strip with an on-pace indicator, prev/next (buttons or swipe; tapping a slide never moves the deck), a **laser pointer** (drag on the current slide, which turns large while the laser is on; shows on the projector and on every viewer's screen), blackout and audience message, the deck's timer, haptic time alerts, a lock screen for the lectern (countdown, position and the next slide), how many people are watching. Works in portrait and landscape and from the installed app (**Remote** shortcut opens the live deck or the one you presented last).
-- **Presenter HUD** inside the Slidev presenter view: live state, watching count, countdown, join code with QR, Go live / End and the remote QR, so the laptop and the phone always show the same session.
-- **Live sessions**: *Go live* (from the deck page, the presenter view or the phone remote) freezes the served version, gives the room a **join code** (`slides.example/j/ABC-123`, QR, copy/share/email) that admits anyone without sign-in for as long as you are live, starts a planned-length **countdown**, and records pacing; *End session* writes a recap (duration, peak viewers, seconds per slide), tells every window, and disconnects the room (their screens say the session has ended). Sessions end by themselves when no presenter is connected for 15 minutes. Optionally a live session holds Podium's own deployments until it ends.
+- **Phone remote** at `/d/<slug>/remote` (scan the QR on the deck page or in the presenter view): the current and the next slide side by side with a one-tap switch above them for which one is large (*Next* by default, *Current* or *Both*; `V` cycles; remembered per phone), drawn from sharp per-slide previews, with a "+2 clicks" badge while the current slide still has click steps; speaker notes (adjustable size), a go-to grid, an agenda strip with an on-pace indicator, prev/next (buttons or swipe; tapping a slide never moves the deck), a **laser pointer** (drag on the current slide, which turns large while the laser is on; shows on the projector and on every viewer's screen), blackout and audience message, **Join** (the join screen on the projector, or your own join slide and back), the deck's timer, haptic time alerts, a lock screen for the lectern (countdown, position and the next slide), how many people are watching. Works in portrait and landscape and from the installed app (**Remote** shortcut opens the live deck or the one you presented last).
+- **Presenter HUD** inside the Slidev presenter view: live state, watching count, countdown (with *Start clock* while it waits for the talk), join code with QR, *Join screen*, Go live / End and the remote QR, so the laptop and the phone always show the same session.
+- **Live sessions**: *Go live* (from the deck page, the presenter view or the phone remote) freezes the served version and gives the room a **join code** (`slides.example/j/ABC-123`, QR, copy/share/email) that admits anyone without sign-in for as long as you are live. Going live opens the room; the planned-length **countdown** starts with the talk itself: your first step forward, leaving your join slide, closing the join screen, or *Start* on the remote (or at once with *start the countdown now*). Pacing is recorded from there. *End session* writes a recap (duration, peak viewers, seconds per slide), tells every window, and disconnects the room (their screens say the session has ended). Sessions end by themselves when no presenter is connected for 15 minutes. Optionally a live session holds Podium's own deployments until it ends.
+- **Join screen**: <kbd>Shift</kbd>+<kbd>J</kbd> on the presenting machine (or *Join* on the remote or in the HUD) puts the room's way in on the projector: a large QR, the code and the short link, the talk's title, your name and photo, the talk's resources with their own QR codes, and a second QR to the talk's public page that outlives the session. It is drawn live from the session, so it is never stale, and it renders before you go live too (the QR then opens `/j`, where the room types a code, with a *not live yet* note), so a rehearsal looks like the talk. Prefer your own design? Mark a Slidev slide `podium: join` and place `<div data-podium="qr">` (also `code`, `url`, `title`, `resources`, `talk-qr`, or `join` for the whole block) where you like; for PowerPoint and PDF put Podium's placeholder QR (`/j/placeholder.png`, on the deck page) on a slide and the builder finds it. While you present, the live QR covers it; viewers and handouts keep your design. Join then goes to that slide and back. The room's phones get the same links as a tappable *Links* sheet. Resources come from a `## Resources` list in the talk's `abstract.md`, the same section in today's event file and `resources:` in `.podium.yml`; what the screen shows is set per deck under *Share → Join screen* or `join:` in `.podium.yml`.
 - **Audience affordances**: a "Live · following" pill with *Browse freely* / *Jump to live*; presenter-driven blackout (darkens the projector too, never the presenter view); viewers reconnect and re-sync automatically. The live UI is served by Podium, so it evolves without rebuilding decks.
 - **Offline mode**: a per-deck service worker keeps the deck working when the venue network drops (presenters precache the whole build, viewers cache what they visit); the remote shell is kept too.
 - **Installable**: Podium is a PWA. Install it on your phone (Chrome/Edge show *Install*; iPhone: Share &rarr; Add to Home Screen) and the library opens full-screen with **Remote** as the lead action on every deck and a **Remote** shortcut in the app menu.
@@ -104,6 +105,15 @@ visibility: private                         # seeds a *new* deck only; later cha
 npmScripts: false                           # allow npm lifecycle scripts during install
 talk: agents                                # this deck is a variant of the talk whose abstract.md lives elsewhere
 entry: 2025_11_18.md                        # presenterm: which file the plain deck URL serves
+join:                                       # the join screen (Shift+J); `join: false` keeps it to the QR, code and link
+  resources: true                           # list the resources (the talk's ## Resources, then these, then the event's)
+  talkPage: true                            # a second QR to the talk's public page (public talks only)
+  speaker: true                             # your name and photo from speaker.md
+resources:                                  # this deck's own links: title/url/note, a markdown link, or a bare URL
+  - title: Demo repository
+    url: https://github.com/you/demo
+    note: everything from the live demos
+  - "[Slides as PDF](https://example.com/agents.pdf)"
 ```
 
 ### Talks: abstracts, submissions, speaker
@@ -130,7 +140,13 @@ A hundred words.
 
 ## Takeaways
 - ...
+
+## Resources
+- [Demo repository](https://github.com/you/demo): everything from the live demos
+- Docs: https://example.com/docs
 ```
+
+`## Resources` (up to 12 links, http/https only) is what the join screen and the room's *Links* sheet show; the same section in an event file adds that event's links (a feedback form, say) on the day.
 
 Each event goes in `submissions/<date>-<event>.md` (the body is the abstract exactly as submitted; empty means the canonical one):
 
@@ -225,3 +241,4 @@ dotnet run --project src/Podium.Web      # http://localhost:5187, /dev-login sig
 - Cross-device sync relays Slidev shared state (slide, clicks, drawings, presenter cursor, timer) and, for presenterm / PowerPoint / PDF decks, the slide number, laser pointer and timer; it does not stream video. Static HTML decks are served but cannot be driven.
 - The presenter view's own mouse takes the laser back from the phone as soon as it moves over the slide (Slidev shares one cursor).
 - PowerPoint and PDF decks are shown as rendered page images (1920 px wide) in Podium's viewer, which adds a few megabytes per deck; the original PDF stays available for download and the Office Online viewer remains an option for PowerPoint.
+- Podium's placeholder QR is found on PowerPoint and PDF pages rendered 1280 px wide, so keep it at least a tenth of the slide wide. presenterm exports draw images as text, so presenterm decks use Podium's join screen rather than a designed join slide.

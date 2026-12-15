@@ -47,7 +47,7 @@
           if (m.state && typeof m.state.page === 'number' && m.channel !== 'podium - pointer') show(m.state.page, null, m.state.clicks, m.state.clicksTotal);
           if (m.state && m.state.timer && typeof m.state.timer === 'object' && /- shared$/.test(String(m.channel || ''))) onSharedTimer(m.state.timer);
           return;
-        case 'screen': $('black').setAttribute('aria-pressed', String(m.mode === 'black')); return;
+        case 'screen': $('black').setAttribute('aria-pressed', String(m.mode === 'black')); screenMode = m.mode || 'none'; renderJoinButton(); return;
         case 'session': onSessionMessage(m); return;
         case 'audience': aud.live = !!m.live; aud.muted = !!m.muted; aud.settings = m.settings || aud.settings; if (!aud.live) { aud.questions = []; aud.poll = null; aud.polls = []; aud.totals = {}; } renderAudience(); return;
         case 'reactions': aud.totals = m.totals || aud.totals; renderAudienceTotals(); return;
@@ -74,7 +74,7 @@
   }
 
   function show(p, t, c, ct) {
-    if (typeof p === 'number') { current = p; pageEl.textContent = String(p); }
+    if (typeof p === 'number') { current = p; pageEl.textContent = String(p); if (p !== joinSlide()) lastNonJoinPage = p; }
     if (typeof t === 'number' && t > 0) { totalPages = t; totalEl.textContent = String(t); }
     clickInfo = typeof ct === 'number' && ct > 0 ? { at: Number(c) || 0, total: ct } : null;
     clicksEl.textContent = clickInfo ? `click ${clickInfo.at} / ${clickInfo.total}` : '';
@@ -83,6 +83,7 @@
     markCurrentInGrid();
     renderAgenda();
     renderLocked();
+    renderJoinButton();
   }
 
   function send(msg) {
@@ -106,6 +107,7 @@
     else if (e.key === 'End') nav('last');
     else if (e.key === 'b' || e.key === 'B') toggleBlack();
     else if ((e.key === 'g' || e.key === 'G') && hasSheet) openGoto();
+    else if (e.key === 'j' || e.key === 'J') toggleJoin();
     else if (e.key === 'l' || e.key === 'L') toggleLaser();
     else if (e.key === 't' || e.key === 'T') toggleTimer();
     else if (e.key === 'v' || e.key === 'V') setLayout(LAYOUTS[(LAYOUTS.indexOf(layout) + 1) % LAYOUTS.length]);
@@ -336,8 +338,8 @@
     if (cur) cur.scrollIntoView({ inline: 'center', block: 'nearest', behavior: 'smooth' });
   }
   function paceLabel() {
-    if (!session || !session.live || !session.plannedMinutes || !totalPages || !current) return null;
-    const elapsed = Date.now() + clockOffset - new Date(session.startedAt).getTime();
+    if (!session || !session.live || !session.clockStartedAt || !session.plannedMinutes || !totalPages || !current) return null;
+    const elapsed = Date.now() + clockOffset - new Date(session.clockStartedAt).getTime();
     const expected = 1 + Math.floor((elapsed / (session.plannedMinutes * 60000)) * totalPages);
     const diff = current - Math.min(totalPages, Math.max(1, expected));
     if (Math.abs(diff) <= 1) return { text: 'on pace', cls: '' };
@@ -372,15 +374,42 @@
   // ---- Blackout / message ---------------------------------------------------------------------------------------
   function toggleBlack() {
     const on = $('black').getAttribute('aria-pressed') !== 'true';
-    if (send({ t: 'screen', mode: on ? 'black' : 'none' })) { $('black').setAttribute('aria-pressed', String(on)); vibrate(on ? [15, 30, 15] : 10); }
+    if (send({ t: 'screen', mode: on ? 'black' : 'none' })) { $('black').setAttribute('aria-pressed', String(on)); screenMode = on ? 'black' : 'none'; renderJoinButton(); vibrate(on ? [15, 30, 15] : 10); }
   }
   $('black').addEventListener('click', toggleBlack);
   $('message').addEventListener('click', () => $('message-dialog').showModal());
   $('message-dialog').addEventListener('close', () => {
     const v = $('message-dialog').returnValue;
-    if (v === 'show') { const text = $('message-text').value.trim().slice(0, 300); if (text) { send({ t: 'screen', mode: 'message', text }); $('black').setAttribute('aria-pressed', 'false'); } }
-    else if (v === 'clear') { send({ t: 'screen', mode: 'none' }); $('black').setAttribute('aria-pressed', 'false'); }
+    if (v === 'show') { const text = $('message-text').value.trim().slice(0, 300); if (text) { send({ t: 'screen', mode: 'message', text }); $('black').setAttribute('aria-pressed', 'false'); screenMode = 'message'; renderJoinButton(); } }
+    else if (v === 'clear') { send({ t: 'screen', mode: 'none' }); $('black').setAttribute('aria-pressed', 'false'); screenMode = 'none'; renderJoinButton(); }
   });
+
+  // ---- Join: the room's way in on the projector (QR, code, links), or your own join slide and back again -------
+  let joinInfo = null, screenMode = 'none', lastNonJoinPage = 0;
+  async function loadJoin() {
+    try {
+      const res = await fetch(`/d/${encodeURIComponent(slug)}/join.json`, { credentials: 'same-origin', cache: 'no-store' });
+      if (res.ok) { joinInfo = await res.json(); renderJoinButton(); }
+    } catch { /* offline: the button still raises Podium's join screen */ }
+  }
+  function joinSlide() { return (joinInfo && joinInfo.joinSlide) || 0; }
+  function renderJoinButton() {
+    const js = joinSlide();
+    $('join').setAttribute('aria-pressed', String(screenMode === 'join' || (js > 0 && current === js)));
+    $('join').title = js ? `Your join slide (${js}), and back to where you were` : 'The join screen on the projector: QR, code and links';
+  }
+  function toggleJoin() {
+    const js = joinSlide();
+    if (js) { nav('go', { page: current === js ? (lastNonJoinPage || 1) : js }); return; }
+    const on = screenMode !== 'join';
+    if (send({ t: 'screen', mode: on ? 'join' : 'none' })) {
+      screenMode = on ? 'join' : 'none';
+      $('black').setAttribute('aria-pressed', 'false');
+      renderJoinButton();
+      vibrate(on ? [10, 30, 10] : 10);
+    }
+  }
+  $('join').addEventListener('click', toggleJoin);
 
   // ---- Timer: the deck's shared timer when a deck window is connected, else a persisted local stopwatch -------
   const timerEl = $('timer'), timerToggle = $('timer-toggle'), timerScope = $('timer-scope');
@@ -446,7 +475,7 @@
     const wasLive = !!(session && session.live), sameId = session && s && session.id === s.id;
     session = s;
     if (s && s.serverTime) clockOffset = new Date(s.serverTime).getTime() - Date.now();
-    if (!sameId) alerted = {};
+    if (!sameId) { alerted = {}; loadJoin(); }
     renderSession();
     if (s && s.live && !wasLive && !s.replay) vibrate([20, 40, 20]);
   }
@@ -461,11 +490,14 @@
       vibrate([30, 60, 30]);
     }
   }
+  // The countdown runs from the talk's clock: going live opens the room, the clock starts with the talk (the first
+  // step forward, closing the join screen, or Start). Until then: null.
   function remainingMs() {
-    if (!session || !session.live) return null;
-    const elapsed = Date.now() + clockOffset - new Date(session.startedAt).getTime();
+    if (!session || !session.live || !session.clockStartedAt) return null;
+    const elapsed = Date.now() + clockOffset - new Date(session.clockStartedAt).getTime();
     return session.plannedMinutes ? session.plannedMinutes * 60000 - elapsed : -elapsed; // no plan: negative = elapsed
   }
+  const clockWaiting = () => !!(session && session.live && !session.clockStartedAt);
   function renderSession() {
     sessionEl.hidden = false;
     sessionEl.innerHTML = '';
@@ -487,6 +519,11 @@
     const meta = el('div', 'session-meta');
     const left = el('span'); left.id = 'countdown-meta';
     meta.append(left);
+    if (clockWaiting()) {
+      const startClock = el('button', 'small primary', '▶ Start'); startClock.id = 'clock-start'; startClock.title = 'Start the countdown now';
+      startClock.addEventListener('click', () => { if (send({ t: 'clock', op: 'start' })) { startClock.disabled = true; vibrate([10, 30, 10]); } });
+      meta.append(startClock);
+    }
     if (isOwner) {
       const adjust = el('button', 'small', 'Adjust'); adjust.addEventListener('click', () => { $('plan-minutes').value = session.plannedMinutes || ''; $('plan-dialog').showModal(); });
       const end = el('button', 'small danger', 'End'); end.addEventListener('click', endSession);
@@ -508,6 +545,14 @@
   function tickSession() {
     const big = $('countdown-big'), meta = $('countdown-meta'), pace = $('pace');
     if (!big || !session || !session.live) return;
+    if (clockWaiting()) {
+      big.textContent = session.plannedMinutes ? fmtLong(session.plannedMinutes * 60000) : fmtLong(0);
+      big.className = 'countdown-big waiting';
+      meta.textContent = screenMode === 'join' ? 'starts when you close the join screen' : 'starts with the talk: your first step forward';
+      pace.hidden = true;
+      renderLocked();
+      return;
+    }
     const r = remainingMs();
     if (session.plannedMinutes) {
       big.textContent = fmtLong(r);
@@ -544,7 +589,7 @@
     if ($('golive-dialog').returnValue !== 'start') return;
     const minutes = Number($('golive-minutes').value) || null;
     try {
-      await ownerApi('POST', `/api/decks/${encodeURIComponent(slug)}/sessions`, { plannedMinutes: minutes, holdDeploys: $('golive-hold').checked, freeze: $('golive-freeze').checked, rehearsal: $('golive-rehearsal').checked });
+      await ownerApi('POST', `/api/decks/${encodeURIComponent(slug)}/sessions`, { plannedMinutes: minutes, holdDeploys: $('golive-hold').checked, freeze: $('golive-freeze').checked, rehearsal: $('golive-rehearsal').checked, startClock: $('golive-clock').checked });
       if (minutes) store.set(`podium-plan-${slug}`, minutes);
       await loadSession();
       if (session && session.live) { const d = sessionEl.querySelector('details'); if (d) d.open = true; }
@@ -693,7 +738,8 @@
     if (locked.hidden) return;
     const clock = $('locked-clock');
     const r = remainingMs();
-    if (r === null) { clock.textContent = fmt(useShared() ? sharedElapsed() : localElapsed()); clock.className = 'locked-clock idle'; }
+    if (clockWaiting()) { clock.textContent = session.plannedMinutes ? fmtLong(session.plannedMinutes * 60000) : fmtLong(0); clock.className = 'locked-clock idle'; }
+    else if (r === null) { clock.textContent = fmt(useShared() ? sharedElapsed() : localElapsed()); clock.className = 'locked-clock idle'; }
     else if (session.plannedMinutes) { clock.textContent = fmtLong(r); clock.className = 'locked-clock' + (r < 0 ? ' over' : r < session.plannedMinutes * 60000 * 0.15 ? ' warn' : ''); }
     else { clock.textContent = fmtLong(-r); clock.className = 'locked-clock'; }
     $('locked-pos').textContent = current ? `Slide ${current}${totalPages ? ` of ${totalPages}` : ''}` : '';

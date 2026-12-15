@@ -76,6 +76,10 @@ public sealed record Deck
     public AudienceSettings Audience { get; init; } = AudienceSettings.Default;
     /// <summary>What people who are not presenters may do inside the deck (presenter view, browsing ahead while live).</summary>
     public ViewerSettings Viewers { get; init; } = ViewerSettings.Default;
+    /// <summary>What the join screen shows besides the join QR (UI and <c>join:</c> in .podium.yml).</summary>
+    public JoinSettings Join { get; init; } = JoinSettings.Default;
+    /// <summary>Links from <c>resources:</c> in .podium.yml, shown on the join screen after the talk's own.</summary>
+    public IReadOnlyList<Resource> Resources { get; init; } = [];
     /// <summary>Id of the running live session, if any (denormalised for the library badge).</summary>
     public string? LiveSessionId { get; init; }
     /// <summary>Commit SHA the deck content was last changed at.</summary>
@@ -254,8 +258,16 @@ public sealed record Session
 {
     public required string Id { get; init; }
     public required string DeckSlug { get; init; }
+    /// <summary>When the session was opened (Go live): from here the join code admits the room.</summary>
     public DateTimeOffset StartedAt { get; init; } = DateTimeOffset.UtcNow;
     public DateTimeOffset? EndedAt { get; init; }
+    /// <summary>
+    /// When the talk itself began: the first step forward after going live, leaving the join slide or closing the join
+    /// screen, or an explicit Start. Countdown, pacing and the recap's duration run from here; null until then.
+    /// </summary>
+    public DateTimeOffset? ClockStartedAt { get; init; }
+    /// <summary>The deck's join slide when the session opened (stepping onto it is not the talk starting).</summary>
+    public int? JoinSlide { get; init; }
     /// <summary>Planned talk length; drives the remote's countdown and the auto-end grace period.</summary>
     public int? PlannedMinutes { get; init; }
     public bool HoldDeploys { get; init; }
@@ -315,6 +327,21 @@ public sealed record ViewerSettings(
 {
     public static readonly ViewerSettings Default = new();
 }
+
+/// <summary>What the join screen (and the room's Links sheet) shows besides the join QR, code and link.</summary>
+public sealed record JoinSettings(
+    /// <summary>The talk's, the deck's and the event's resources.</summary>
+    bool Resources = true,
+    /// <summary>A second QR to the talk's public page (Public talks only): it outlives the session's join link.</summary>
+    bool TalkPage = true,
+    /// <summary>The speaker's name, tagline and photo from speaker.md.</summary>
+    bool Speaker = true)
+{
+    public static readonly JoinSettings Default = new();
+}
+
+/// <summary>A link for the room (demo repository, docs, feedback form): on the join screen and in the audience's Links sheet.</summary>
+public sealed record Resource(string Title, string Url, string? Note = null);
 
 /// <summary>A question asked by the room during a session.</summary>
 public sealed record AudienceQuestion(

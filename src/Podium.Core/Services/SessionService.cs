@@ -33,6 +33,12 @@ public sealed class SessionRecorders(ISessionStore sessions, IDeckStore decks)
         public readonly ConcurrentDictionary<int, double> Seconds = new();
         public readonly HashSet<int> Visited = [];
         public readonly object Gate = new();
+        /// <summary>The talk's clock runs; pacing is recorded only from then on (the room settling in is not the talk).</summary>
+        public bool ClockRunning;
+        /// <summary>Where the presenting windows were last, clock or not, and on which click.</summary>
+        public int LastPage, LastClicks;
+        /// <summary>The deck's join slide (0: none): stepping onto it does not start the talk, leaving it does.</summary>
+        public int JoinSlide;
     }
 
     internal readonly ConcurrentDictionary<string, Recorder> Recorders = new(StringComparer.Ordinal);
@@ -43,18 +49,79 @@ public sealed class SessionRecorders(ISessionStore sessions, IDeckStore decks)
     /// </summary>
     public Func<Session, Task>? OnSessionChanged { get; set; }
 
+    /// <summary>Where a deck's presenting windows are right now (the sync hub's last report; 0 when unknown).</summary>
+    public Func<string, int>? CurrentPage { get; set; }
+
+    internal Recorder NewRecorder(string slug, DateTimeOffset at, bool clockRunning, int? joinSlide)
+    {
+        var page = CurrentPage?.Invoke(slug) ?? 0;
+        var rec = new Recorder { Since = at, ClockRunning = clockRunning, LastPage = page, JoinSlide = joinSlide ?? 0 };
+        if (clockRunning && page > 0) { rec.CurrentSlide = page; rec.Visited.Add(page); }
+        return rec;
+    }
+
+    /// <summary>Recreates the recorder of a session that was already live (the server restarted); pacing resumes from now.</summary>
+    public void Attach(Session session)
+    {
+        if (session.EndedAt is not null) return;
+        Recorders.TryAdd(session.DeckSlug, NewRecorder(session.DeckSlug, DateTimeOffset.UtcNow, session.ClockStartedAt is not null, session.JoinSlide));
+    }
+
     /// <summary>Called by the sync hub whenever a presenter reports a position.</summary>
     public Task RecordPositionAsync(string slug, int page, int clicks, DateTimeOffset at)
     {
         if (!Recorders.TryGetValue(slug, out var rec)) return Task.CompletedTask;
+        var startClock = false;
         lock (rec.Gate)
         {
-            if (rec.CurrentSlide > 0 && rec.CurrentSlide != page)
-                rec.Seconds.AddOrUpdate(rec.CurrentSlide, (at - rec.Since).TotalSeconds, (_, v) => v + (at - rec.Since).TotalSeconds);
-            if (rec.CurrentSlide != page) { rec.CurrentSlide = page; rec.Since = at; }
-            rec.Visited.Add(page);
+            if (!rec.ClockRunning)
+            {
+                // Going live opens the room; the talk starts with the first step forward (a click or a slide) or with
+                // leaving the join slide. Stepping onto the join slide, or back from somewhere, is the room settling in.
+                var moved = rec.LastPage > 0 && (page != rec.LastPage || clicks != rec.LastClicks);
+                var forward = page > rec.LastPage || (page == rec.LastPage && clicks > rec.LastClicks);
+                var toJoin = rec.JoinSlide > 0 && page == rec.JoinSlide;
+                var leavingJoin = rec.JoinSlide > 0 && rec.LastPage == rec.JoinSlide && page != rec.JoinSlide;
+                if (moved && !toJoin && (forward || leavingJoin)) { BeginPacing(rec, page, at); startClock = true; }
+            }
+            else
+            {
+                if (rec.CurrentSlide > 0 && rec.CurrentSlide != page)
+                    rec.Seconds.AddOrUpdate(rec.CurrentSlide, (at - rec.Since).TotalSeconds, (_, v) => v + (at - rec.Since).TotalSeconds);
+                if (rec.CurrentSlide != page) { rec.CurrentSlide = page; rec.Since = at; }
+                rec.Visited.Add(page);
+            }
+            rec.LastPage = page;
+            rec.LastClicks = clicks;
         }
-        return Task.CompletedTask;
+        return startClock ? StartClockAsync(slug, at) : Task.CompletedTask;
+    }
+
+    private static void BeginPacing(Recorder rec, int page, DateTimeOffset at)
+    {
+        rec.ClockRunning = true;
+        rec.Seconds.Clear();
+        rec.Visited.Clear();
+        rec.CurrentSlide = page;
+        rec.Since = at;
+        if (page > 0) rec.Visited.Add(page);
+    }
+
+    /// <summary>
+    /// Starts the talk's clock of the deck's live session (once; later calls return the session unchanged). Called on
+    /// the first step forward, when the join screen closes, and for an explicit Start from the remote or the HUD.
+    /// </summary>
+    public async Task<Session?> StartClockAsync(string slug, DateTimeOffset at)
+    {
+        if (Recorders.TryGetValue(slug, out var rec))
+            lock (rec.Gate) if (!rec.ClockRunning) BeginPacing(rec, rec.LastPage, at);
+        var deck = await decks.GetAsync(slug);
+        if (deck?.LiveSessionId is not { } sid || await sessions.GetAsync(slug, sid) is not { EndedAt: null } s) return null;
+        if (s.ClockStartedAt is not null) return s;
+        s = s with { ClockStartedAt = at };
+        await sessions.UpsertAsync(s);
+        if (OnSessionChanged is { } notify) await notify(s);
+        return s;
     }
 
     /// <summary>Called by the sync hub on presence changes; tracks peak audience and when a presenter was last seen.</summary>
@@ -83,7 +150,7 @@ public sealed class SessionService(
 {
     private readonly ConcurrentDictionary<string, SessionRecorders.Recorder> _recorders = recorders.Recorders;
 
-    public async Task<(Session? Session, string? Error)> StartAsync(string slug, int? plannedMinutes, bool holdDeploys, bool freeze, string? title, CancellationToken ct = default, AudienceSettings? audience = null, bool rehearsal = false)
+    public async Task<(Session? Session, string? Error)> StartAsync(string slug, int? plannedMinutes, bool holdDeploys, bool freeze, string? title, CancellationToken ct = default, AudienceSettings? audience = null, bool rehearsal = false, bool startClock = false, int? joinSlide = null)
     {
         var deck = await decks.GetAsync(slug, ct);
         if (deck is null || deck.Archived) return (null, "Deck not found");
@@ -115,28 +182,36 @@ public sealed class SessionService(
         string code;
         do { code = NewJoinCode(); } while (live.Any(s => string.Equals(s.JoinCode, code, StringComparison.OrdinalIgnoreCase)));
 
+        var opened = DateTimeOffset.UtcNow;
         var session = new Session
         {
             Id = id,
             DeckSlug = slug,
+            StartedAt = opened,
+            // Going live opens the room; the talk's clock starts with the talk unless asked to start right away.
+            ClockStartedAt = startClock ? opened : null,
+            JoinSlide = joinSlide is > 0 ? joinSlide : null,
             PlannedMinutes = plannedMinutes,
             HoldDeploys = holdDeploys,
             LinkId = link.Id,
             JoinCode = code,
             FrozeDeck = froze,
             Title = string.IsNullOrWhiteSpace(title) ? null : title.Trim()[..Math.Min(120, title.Trim().Length)],
-            LastPresenterSeenAt = DateTimeOffset.UtcNow,
+            LastPresenterSeenAt = opened,
             Audience = audience ?? deck.Audience,
             Rehearsal = rehearsal,
         };
         await sessions.UpsertAsync(session, ct);
         var latest = await decks.GetAsync(slug, ct) ?? deck;
         await decks.UpsertAsync(latest with { LiveSessionId = id, HoldDeploysWhileLive = holdDeploys, UpdatedAt = DateTimeOffset.UtcNow }, ct);
-        _recorders[slug] = new SessionRecorders.Recorder { Since = DateTimeOffset.UtcNow };
-        log.LogInformation("Session {Session} started for {Deck} (planned {Planned} min, hold deploys {Hold})", id, slug, plannedMinutes, holdDeploys);
+        _recorders[slug] = recorders.NewRecorder(slug, opened, startClock, session.JoinSlide);
+        log.LogInformation("Session {Session} started for {Deck} (planned {Planned} min, hold deploys {Hold}, clock {Clock})", id, slug, plannedMinutes, holdDeploys, startClock ? "running" : "waiting for the talk");
         await NotifyAsync(session);
         return (session, null);
     }
+
+    /// <summary>Starts the live session's talk clock now (explicit Start from the remote or the presenter HUD).</summary>
+    public Task<Session?> StartClockAsync(string slug) => recorders.StartClockAsync(slug, DateTimeOffset.UtcNow);
 
     public async Task<Session?> EndAsync(string slug, string reason, bool unfreeze, CancellationToken ct = default)
     {
@@ -176,7 +251,7 @@ public sealed class SessionService(
     public async Task<Submission?> LinkSubmissionAsync(Deck deck, Session session, CancellationToken ct = default)
     {
         if (talks is null || deck.TalkId is null || session.Rehearsal || session.EndedAt is null) return null;
-        if (session.EndedAt.Value - session.StartedAt < MinDeliveryLength) return null;
+        if (session.EndedAt.Value - (session.ClockStartedAt ?? session.StartedAt) < MinDeliveryLength) return null;
         try
         {
             var talk = await talks.GetAsync(deck.TalkId, ct);
@@ -230,7 +305,7 @@ public sealed class SessionService(
             }
             string? reason = null;
             if (now - s.StartedAt > options.Value.HardCap) reason = "cap";
-            else if (s.PlannedMinutes is { } planned && now - s.StartedAt > TimeSpan.FromMinutes(planned) + options.Value.OvertimeGrace) reason = "overtime";
+            else if (s.PlannedMinutes is { } planned && now - (s.ClockStartedAt ?? s.StartedAt) > TimeSpan.FromMinutes(planned) + options.Value.OvertimeGrace) reason = "overtime";
             else if (presenters == 0 && now - lastSeen > options.Value.IdleTimeout) reason = "idle";
             if (reason is null) continue;
             // Ensure the recorder exists even after a restart so the recap has at least duration/peak.
@@ -304,11 +379,12 @@ public sealed class SessionService(
 
     private static SessionRecap BuildRecap(Session session, SessionRecorders.Recorder? rec, DateTimeOffset now)
     {
-        var duration = (int)Math.Max(0, (now - session.StartedAt).TotalSeconds);
+        // The talk's length: from the clock (or the opening, when the talk never got going) to the end.
+        var duration = (int)Math.Max(0, (now - (session.ClockStartedAt ?? session.StartedAt)).TotalSeconds);
         if (rec is null) return new SessionRecap(duration, 0, 0, new Dictionary<int, int>(), null);
         lock (rec.Gate)
         {
-            if (rec.CurrentSlide > 0)
+            if (rec.ClockRunning && rec.CurrentSlide > 0)
                 rec.Seconds.AddOrUpdate(rec.CurrentSlide, (now - rec.Since).TotalSeconds, (_, v) => v + (now - rec.Since).TotalSeconds);
             var perSlide = rec.Seconds.OrderBy(kv => kv.Key).ToDictionary(kv => kv.Key, kv => (int)Math.Round(kv.Value));
             return new SessionRecap(duration, rec.PeakViewers, rec.Visited.Count, perSlide, rec.CurrentSlide > 0 ? rec.CurrentSlide : null);

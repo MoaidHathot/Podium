@@ -12,6 +12,7 @@
     "@slidev/theme-default": "^0.25.0",
     "@slidev/theme-seriph": "^0.25.0",
     "js-yaml": "^4.1.0",
+    "jsqr": "^1.4.0",
     "playwright-chromium": "^1.55.0"
   }
 }

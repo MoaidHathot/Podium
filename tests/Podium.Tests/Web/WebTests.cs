@@ -285,8 +285,12 @@ public sealed class AuthAndApiTests(PodiumWebFactory app)
         var owner = await app.OwnerClientAsync();
         var anon = app.Client();
 
-        // Before going live: no join QR, session.json says not live, codes resolve to the "not live" page.
-        Assert.Equal(HttpStatusCode.NotFound, (await owner.GetAsync($"/d/{deck.Slug}/qr.svg?join=1")).StatusCode);
+        // Before going live: the join QR already renders for presenters (the page where the room types a code, so the
+        // join screen can be rehearsed) and never for anyone else; session.json says not live; codes are "not live".
+        var preview = await owner.GetAsync($"/d/{deck.Slug}/qr.svg?join=1");
+        Assert.Equal(HttpStatusCode.OK, preview.StatusCode);
+        Assert.Contains("no-store", preview.Headers.CacheControl!.ToString());
+        Assert.Equal(HttpStatusCode.NotFound, (await anon.GetAsync($"/d/{deck.Slug}/qr.svg?join=1")).StatusCode);
         var idle = await owner.GetFromJsonAsync<JsonElement>($"/d/{deck.Slug}/session.json");
         Assert.False(idle.GetProperty("live").GetBoolean());
         Assert.True(idle.GetProperty("isOwner").GetBoolean());
@@ -427,8 +431,9 @@ public sealed class AuthAndApiTests(PodiumWebFactory app)
         Assert.Contains("id=\"follow-along\"", present);
         Assert.Contains("id=\"session-rehearsal\"", present);
 
-        // A rehearsal session: flagged on the record, badged on the page, exportable as CSV with pacing rows.
-        var start = await owner.PostAsync($"/api/decks/{deck.Slug}/sessions", JsonContent.Create(new { plannedMinutes = 20, holdDeploys = false, freeze = false, rehearsal = true }));
+        // A rehearsal session: flagged on the record, badged on the page, exportable as CSV with pacing rows. The
+        // countdown starts at once here, so the time on slide 1 is part of the talk.
+        var start = await owner.PostAsync($"/api/decks/{deck.Slug}/sessions", JsonContent.Create(new { plannedMinutes = 20, holdDeploys = false, freeze = false, rehearsal = true, startClock = true }));
         Assert.Equal(HttpStatusCode.OK, start.StatusCode);
         var sessionId = (await start.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("session").GetProperty("id").GetString()!;
         var recorders = app.Services.GetRequiredService<Podium.Core.Services.SessionRecorders>();

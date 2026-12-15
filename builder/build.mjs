@@ -336,6 +336,24 @@ async function makeSlideSheetAndText(outDir, result) {
           pages.forEach((f, i) => renameSync(join(previewDir, f), join(previewDir, `${String(i + 1).padStart(3, '0')}.jpg`)));
           geometry.previewWidth = PREVIEW_WIDTH;
         }
+        // Podium's placeholder QR on a page marks where the live join QR goes while presenting (a join slide designed
+        // in PowerPoint or as a PDF; presenterm's HTML export draws images as text, so it would never show there).
+        // Pages are scanned in grayscale at 1280 px, as the deck user.
+        if (kind === 'powerpoint' || kind === 'pdf') {
+          const detectDir = join(workRoot, 'detect');
+          rmSync(detectDir, { recursive: true, force: true });
+          mkdirForDeck(detectDir);
+          const g = await run(pdftoppm, ['-gray', '-scale-to-x', '1280', '-scale-to-y', '-1', pdf, join(detectDir, 'p')], { allowFail: true, echo: false, timeoutMs: Math.min(remainingMs(), 120000) });
+          if (g.code === 0) {
+            const d = await run(process.execPath, [join(here, 'lib', 'placeholders.mjs'), detectDir], { allowFail: true, echo: false, timeoutMs: Math.min(remainingMs(), 180000) });
+            const found = d.code === 0 ? lastJsonLine(d.out)?.join : null;
+            if (Array.isArray(found) && found.length) {
+              geometry.join = found.slice(0, 20);
+              log(`Join placeholder QR on slide ${[...new Set(found.map((f) => f.slide))].join(', ')}`);
+            }
+          }
+          rmSync(detectDir, { recursive: true, force: true });
+        }
       }
     }
   }

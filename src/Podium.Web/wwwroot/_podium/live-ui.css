@@ -58,6 +58,82 @@
 /* Blackout / message raised from the remote (deck windows and viewers; never the presenter view). */
 #podium-screen { position: absolute; inset: 0; z-index: 1; background: #000; color: #ddd; display: flex; align-items: center; justify-content: center; padding: 8vw; text-align: center; font: 500 clamp(20px, 4vw, 48px)/1.3 ui-sans-serif, system-ui, sans-serif; pointer-events: auto; cursor: default; }
 
+/* Join screen on the projector (Shift+J, Join on the remote or in the HUD): the room's way in, scaled to the window and
+   centred as one composition. Without links beside it the code sits next to the QR; with them it goes under the QR,
+   in a column as wide as the QR, sized to that column (container units) so no code or link ever runs into the links. */
+#podium-joinscreen { position: absolute; inset: 0; z-index: 1; display: flex; align-items: center; justify-content: center; padding: 4vmin 5vmin; overflow: auto; background: radial-gradient(120% 120% at 15% 0%, #1b2436 0%, #0b0d12 62%); color: #e6e9f0; pointer-events: auto; cursor: default; }
+.podium-join { font: 500 16px/1.35 ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; text-align: left; }
+.podium-join-screen { max-width: 100%; display: grid; grid-template-columns: auto; grid-template-areas: "title" "main"; gap: 4vmin 6vmin; justify-content: center; }
+.podium-join-screen.podium-join-side { grid-template-columns: 42vmin minmax(0, max-content); grid-template-areas: "title title" "main side"; }
+/* The title wraps within the columns instead of widening them. */
+.podium-join-screen .podium-jtitle { grid-area: title; contain: inline-size; margin: 0; font-size: clamp(22px, 4.4vmin, 58px); line-height: 1.15; font-weight: 700; letter-spacing: -.01em; color: #fff; }
+.podium-join-screen .podium-jmain { grid-area: main; display: flex; align-items: center; gap: 4.5vmin; min-width: 0; }
+.podium-join-screen.podium-join-side .podium-jmain { flex-direction: column; align-items: stretch; gap: 2.6vmin; }
+.podium-join-screen .podium-jside { grid-area: side; align-self: stretch; padding-left: 5vmin; border-left: 1px solid rgba(255, 255, 255, .12); }
+.podium-jqrbox { flex: none; background: #fff; border-radius: 2.5vmin; padding: 1.2vmin; box-shadow: 0 24px 70px rgba(0, 0, 0, .5); line-height: 0; }
+.podium-join-screen .podium-jqr { display: block; width: min(50vmin, 40vw); height: auto; aspect-ratio: 1; }
+.podium-join-screen.podium-join-side .podium-jqr { width: 100%; }
+.podium-jtext { min-width: 0; }
+.podium-jcode { font: 800 clamp(28px, 9vmin, 120px)/1 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; letter-spacing: .12em; color: #fff; white-space: nowrap; }
+.podium-jurl { margin-top: 1.6vmin; font-size: clamp(16px, 3.4vmin, 46px); font-weight: 600; color: #9db4ff; overflow-wrap: anywhere; }
+.podium-jinvite { margin: 2.2vmin 0 0; font-size: clamp(14px, 2.6vmin, 32px); color: #c7cede; }
+.podium-join-screen.podium-join-side .podium-jtext { container-type: inline-size; }
+.podium-join-screen.podium-join-side .podium-jcode { font-size: min(7.5vmin, 19cqi); }
+.podium-join-screen.podium-join-side .podium-jurl { margin-top: 1.2vmin; font-size: max(14px, min(3.2vmin, 6.6cqi)); }
+.podium-join-screen.podium-join-side .podium-jinvite { margin-top: 1.6vmin; font-size: clamp(13px, 2.3vmin, 28px); }
+.podium-jnote { display: inline-block; margin: 2.4vmin 0 0; padding: .35em .85em; border-radius: 999px; background: rgba(255, 184, 92, .16); border: 1px solid rgba(255, 184, 92, .45); color: #ffcf8a; font-size: clamp(12px, 1.9vmin, 24px); font-weight: 600; }
+.podium-join-screen.podium-join-side .podium-jnote { border-radius: 1.2em; }
+.podium-jside { display: flex; flex-direction: column; gap: 2.2vmin; min-width: 0; }
+.podium-jside h2 { margin: 0; font-size: clamp(11px, 1.7vmin, 22px); letter-spacing: .16em; text-transform: uppercase; color: #8a93a6; font-weight: 700; }
+.podium-jspeaker { display: flex; align-items: center; gap: 1.8vmin; }
+.podium-jspeaker strong { display: block; font-size: clamp(16px, 3vmin, 38px); color: #fff; }
+.podium-jspeaker span { display: block; color: #aab2c3; font-size: clamp(12px, 2vmin, 24px); }
+.podium-jphoto { flex: none; width: 9vmin; height: 9vmin; border-radius: 50%; object-fit: cover; background: #222; }
+.podium-jlinks { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 1.8vmin; }
+.podium-jlinks li, .podium-jtalk { display: flex; align-items: center; gap: 1.8vmin; min-width: 0; }
+.podium-jlinks li.podium-jlmore { color: #8a93a6; font-size: clamp(12px, 1.8vmin, 22px); }
+.podium-jlqr { flex: none; width: 11vmin; height: 11vmin; background: #fff; border-radius: 1vmin; padding: .4vmin; }
+.podium-jltext { display: flex; flex-direction: column; min-width: 0; }
+.podium-jltext strong { color: #fff; font-size: clamp(14px, 2.5vmin, 32px); }
+.podium-jlurl { color: #9db4ff; font-size: clamp(12px, 1.9vmin, 24px); overflow-wrap: anywhere; }
+.podium-jlnote { color: #aab2c3; font-size: clamp(12px, 1.8vmin, 22px); }
+.podium-jtalk { margin-top: auto; padding-top: 2.2vmin; border-top: 1px solid rgba(255, 255, 255, .12); }
+/* Portrait or square windows: everything in one column. */
+@media (max-aspect-ratio: 5/4) {
+  .podium-join-screen.podium-join-side { grid-template-columns: minmax(0, 64vmin); grid-template-areas: "title" "main" "side"; }
+  .podium-join-screen:not(.podium-join-side) .podium-jmain { flex-direction: column; align-items: flex-start; }
+  .podium-join-screen .podium-jside { padding-left: 0; border-left: 0; padding-top: 3vmin; border-top: 1px solid rgba(255, 255, 255, .12); }
+}
+
+/* The same block inside a slide (<div data-podium="join">): the deck's own fonts and colours, the QR on white; the
+   links sit beside the code when the slide has room and under it when not. */
+.podium-join.podium-join-inline { display: flex; flex-wrap: wrap; align-items: center; gap: 1em 2em; font: inherit; color: inherit; }
+.podium-join-inline .podium-jmain { flex: 1 1 22em; min-width: 0; display: flex; align-items: center; gap: 1.2em; }
+.podium-join-inline .podium-jqrbox { padding: .3em; border-radius: .5em; box-shadow: none; }
+.podium-join-inline .podium-jqr { display: block; width: 9em; height: 9em; }
+.podium-join-inline .podium-jtext { flex: 1 1 auto; container-type: inline-size; }
+.podium-join-inline .podium-jcode { font-size: min(2.2em, 19cqi); color: inherit; }
+.podium-join-inline .podium-jurl { margin-top: .3em; font-size: 1em; color: inherit; opacity: .85; }
+.podium-join-inline .podium-jinvite { margin: .4em 0 0; font-size: .8em; color: inherit; opacity: .75; }
+.podium-join-inline .podium-jnote { margin-top: .5em; font-size: .65em; }
+.podium-join-inline .podium-jside { flex: 1 1 12em; font-size: .85em; gap: .5em; }
+.podium-join-inline .podium-jside h2 { font-size: .75em; color: inherit; opacity: .7; }
+.podium-join-inline .podium-jlinks { gap: .4em; }
+.podium-join-inline .podium-jltext strong, .podium-join-inline .podium-jlurl, .podium-join-inline .podium-jlnote { font-size: 1em; color: inherit; }
+.podium-join-inline .podium-jlurl, .podium-join-inline .podium-jlnote { opacity: .75; }
+.podium-join-inline .podium-jlqr { width: 4em; height: 4em; }
+.podium-join-inline .podium-jtalk { border-top-color: currentColor; }
+
+/* Join placeholders in the deck's own slides (data-podium="qr" and friends), filled on presenting windows. The
+   "not live yet" badge sits just outside the code, so a rehearsal QR stays scannable however small it is. */
+.podium-ph { position: relative; }
+.podium-ph-qr { display: block; width: 100%; height: auto; aspect-ratio: 1; background: #fff; border-radius: 6%; }
+.podium-ph-badge { position: absolute; left: 50%; top: calc(100% + 6px); transform: translateX(-50%); white-space: nowrap; padding: .15em .65em; border-radius: 999px; background: #ffb85c; color: #0b0d12; font: 700 12px/1.4 ui-sans-serif, system-ui, sans-serif; pointer-events: none; }
+.podium-ph-badge.podium-ph-badge-up { top: auto; bottom: calc(100% + 6px); }
+/* Podium's placeholder QR on a rendered page (PowerPoint, PDF), covered by the live one. */
+.podium-phbox { position: absolute; z-index: 1; display: flex; align-items: center; justify-content: center; background: #fff; border-radius: 2%; }
+.podium-phbox-qr { display: block; width: 100%; height: 100%; object-fit: contain; }
+
 /* Laser dot for decks Slidev does not render (pages viewer, presenterm). */
 #podium-laser { position: absolute; z-index: 2; width: 14px; height: 14px; margin: -7px 0 0 -7px; border-radius: 50%; background: radial-gradient(circle at center, rgba(255, 80, 80, 1) 0%, rgba(255, 0, 0, .95) 55%, rgba(255, 0, 0, .1) 100%); box-shadow: 0 0 10px rgba(255, 0, 0, .9), 0 0 22px rgba(255, 0, 0, .55); pointer-events: none; transition: opacity .2s; }
 
@@ -118,6 +194,11 @@
 .podium-olabel, .podium-opct { position: relative; z-index: 1; }
 .podium-opct { color: #aab2c3; font-variant-numeric: tabular-nums; }
 .podium-obar { position: absolute; left: 0; top: 0; bottom: 0; background: rgba(124, 156, 255, .22); transition: width .4s ease; }
+.podium-linklist { list-style: none; margin: 4px 0 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.podium-linklist a { display: flex; flex-direction: column; gap: 2px; padding: 10px 12px; border-radius: 12px; background: rgba(255, 255, 255, .05); border: 1px solid #2a3344; color: #fff; text-decoration: none; }
+.podium-linklist a:hover { border-color: #7c9cff; }
+.podium-linklist a span { color: #9db4ff; font-size: 12px; overflow-wrap: anywhere; }
+.podium-linklist a em { margin-top: 2px; font-style: normal; color: #aab2c3; font-size: 12px; }
 .podium-float { position: absolute; bottom: 70px; z-index: 2; pointer-events: none; animation: podium-float 3s ease-out forwards; will-change: transform, opacity; }
 @keyframes podium-float { 0% { transform: translateY(0) scale(.8); opacity: 0; } 10% { opacity: 1; transform: translateY(-20px) scale(1); } 100% { transform: translateY(-55vh) translateX(20px) scale(1.2); opacity: 0; } }
 #podium-banner { position: absolute; top: 14px; left: 0; right: 0; margin: 0 auto; width: max-content; z-index: 3; display: flex; align-items: center; gap: 10px; max-width: min(900px, calc(100vw - 24px)); padding: 10px 16px; border-radius: 14px; background: rgba(17, 17, 19, .9); border: 1px solid rgba(124, 156, 255, .45); box-shadow: 0 8px 30px rgba(0, 0, 0, .45); backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px); color: #fff; font-size: clamp(14px, 1.6vw, 20px); line-height: 1.35; pointer-events: none; animation: podium-in .25s ease-out; }

@@ -23,9 +23,10 @@ namespace Podium.Web.Sync;
 /// relayed shared state, so two windows never execute the same "next" independently.
 ///
 /// Besides the raw relay the hub keeps light room metadata: how many presenters, deck windows, remotes and viewers
-/// are connected (<c>presence</c>), a presenter-raised <c>screen</c> (blackout / message, replayed to every newcomer;
-/// each client decides whether its own window should go dark) and the live <c>session</c> (full details for
-/// presenting sockets, a bare "live" flag for viewers). When a session ends, viewers admitted through its join link
+/// are connected (<c>presence</c>), a presenter-raised <c>screen</c> (blackout / message / join screen, replayed to
+/// every newcomer; each client decides what its own window shows) and the live <c>session</c> (full details for
+/// presenting sockets, a bare "live" flag for viewers). Closing the join screen, or a <c>clock</c> command, starts the
+/// session's talk clock. When a session ends, viewers admitted through its join link
 /// are disconnected with close code 4410. Cached presenter state is dropped when the last presenter leaves, so a
 /// viewer opening the deck the next day is not teleported to where yesterday's talk ended.
 /// </summary>
@@ -50,12 +51,19 @@ public sealed class SyncHub(ILogger<SyncHub> log, IOptions<PodiumOptions> option
     public Func<string, int, int, Task>? OnPresence { get; set; }
     /// <summary>Looks up the live session of a deck when a room is created (so a server restart does not lose it).</summary>
     public Func<string, Task<Session?>>? ResolveLiveSession { get; set; }
+    /// <summary>Starts the talk's clock of the deck's live session (explicit Start, or the join screen closing).</summary>
+    public Func<string, Task>? OnClockStart { get; set; }
+
+    /// <summary>The slide a deck's presenting windows last reported (0 when nobody is presenting it).</summary>
+    public int CurrentPage(string slug) => _rooms.TryGetValue(slug, out var room) ? room.CurrentPage : 0;
 
     private sealed class Room
     {
         public readonly ConcurrentDictionary<Guid, Connection> Sockets = new();
         public readonly ConcurrentDictionary<string, string> LastState = new(StringComparer.Ordinal);
         public string? Screen;
+        /// <summary>Mode of <see cref="Screen"/> (black, message, join), null when the slides show.</summary>
+        public volatile string? ScreenMode;
         public volatile Session? Session;
         /// <summary>Last slide a presenting window reported (questions and polls are tagged with it).</summary>
         public volatile int CurrentPage;
@@ -215,10 +223,22 @@ public sealed class SyncHub(ILogger<SyncHub> log, IOptions<PodiumOptions> option
                                 await SendSafeAsync(room, primary.Key, primary.Value, payload, ct);
                             break;
                         case "screen":
-                            // Blackout / message. "none" clears it. Every newcomer gets the current screen; clients decide
-                            // whether their window should go dark (deck windows do, the presenter view and the remote do not).
+                        {
+                            // Blackout / message / join screen. "none" clears it. Every newcomer gets the current screen;
+                            // clients decide what their window shows (the projector does, the presenter view and the
+                            // remote do not, the room's phones keep their slides under a join screen).
+                            var wasJoin = room.ScreenMode == "join";
                             room.Screen = parsed.Channel == "none" ? null : payload;
+                            room.ScreenMode = parsed.Channel == "none" ? null : parsed.Channel;
                             await BroadcastAsync(room, id, payload, ct);
+                            // Closing the join screen is the talk beginning, when its clock is still waiting (switching
+                            // to a blackout or a message is not).
+                            if (wasJoin && parsed.Channel == "none" && room.Session is { EndedAt: null, ClockStartedAt: null } && OnClockStart is { } closeStart)
+                                await Safe(() => closeStart(slug));
+                            break;
+                        }
+                        case "clock":
+                            if (room.Session is { EndedAt: null, ClockStartedAt: null } && OnClockStart is { } start) await Safe(() => start(slug));
                             break;
                         case "audience":
                             // Room input (react / question / upvote / vote) or presenter moderation (question ops, polls);
@@ -248,6 +268,7 @@ public sealed class SyncHub(ILogger<SyncHub> log, IOptions<PodiumOptions> option
                 if (room.Screen is not null)
                 {
                     room.Screen = null;
+                    room.ScreenMode = null;
                     await Safe(() => BroadcastAsync(room, Guid.Empty, JsonSerializer.Serialize(new { t = "screen", mode = "none" }), CancellationToken.None));
                 }
             }
@@ -336,6 +357,7 @@ public sealed class SyncHub(ILogger<SyncHub> log, IOptions<PodiumOptions> option
                 replay,
                 id = s.Id,
                 startedAt = s.StartedAt,
+                clockStartedAt = s.ClockStartedAt,
                 plannedMinutes = s.PlannedMinutes,
                 holdDeploys = s.HoldDeploys,
                 title = s.Title,
@@ -380,7 +402,7 @@ public sealed class SyncHub(ILogger<SyncHub> log, IOptions<PodiumOptions> option
     }
 
     private static readonly HashSet<string> NavActions = new(StringComparer.Ordinal) { "next", "prev", "first", "last", "go", "nextSlide", "prevSlide" };
-    private static readonly HashSet<string> ScreenModes = new(StringComparer.Ordinal) { "none", "black", "message" };
+    private static readonly HashSet<string> ScreenModes = new(StringComparer.Ordinal) { "none", "black", "message", "join" };
     private static readonly HashSet<string> Roles = new(StringComparer.Ordinal) { "presenter", "play", "remote" };
     private static readonly HashSet<string> TimerOps = new(StringComparer.Ordinal) { "start", "pause", "reset", "toggle" };
 
@@ -393,9 +415,10 @@ public sealed class SyncHub(ILogger<SyncHub> log, IOptions<PodiumOptions> option
     ///   {"t":"state","channel":string,"state":object}                        Slidev shared/drawing state
     ///   {"t":"nav","action":string,"page"?:int}                             remote-control command
     ///   {"t":"info","page":int,"total":int,"clicks":int,"clicksTotal":int,"role"?:string}  position report
-    ///   {"t":"screen","mode":"none"|"black"|"message","text"?:string}        audience overlay
+    ///   {"t":"screen","mode":"none"|"black"|"message"|"join","text"?:string}  audience overlay / join screen
     ///   {"t":"pointer","x":number|null,"y":number|null}                      laser pointer in slide percent (null clears)
     ///   {"t":"timer","op":"start"|"pause"|"reset"|"toggle"}                 presenter timer control
+    ///   {"t":"clock","op":"start"}                                           start the live session's talk clock now
     /// Anything else is dropped. For state/info the page/clicks are extracted for the session recorder.
     /// </summary>
     private static Parsed Validate(string payload, bool canPresent)
@@ -479,6 +502,9 @@ public sealed class SyncHub(ILogger<SyncHub> log, IOptions<PodiumOptions> option
                 case "timer":
                     if (!root.TryGetProperty("op", out var op) || op.ValueKind != JsonValueKind.String || !TimerOps.Contains(op.GetString()!)) return default;
                     return new("timer", op.GetString());
+                case "clock":
+                    if (!root.TryGetProperty("op", out var cop) || cop.ValueKind != JsonValueKind.String || cop.GetString() != "start") return default;
+                    return new("clock", "start");
                 default:
                     return default;
             }

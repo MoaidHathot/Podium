@@ -149,6 +149,7 @@ builder.Services.AddOptions<LiveSessionOptions>().Bind(config.GetSection("Sessio
 builder.Services.AddSingleton<SessionRecorders>();
 builder.Services.AddSingleton<DeckSearchIndex>();
 builder.Services.AddScoped<SessionService>();
+builder.Services.AddScoped<Podium.Web.Serving.JoinInfoService>();
 builder.Services.AddScoped<DeckSyncService>();
 builder.Services.AddSingleton<SyncQueue>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<SyncQueue>());
@@ -386,13 +387,19 @@ if (args.Length > 0 && string.Equals(args[0], "export", StringComparison.Ordinal
     var recorders = app.Services.GetRequiredService<SessionRecorders>();
     hub.OnPresenterPosition = recorders.RecordPositionAsync;
     hub.OnPresence = recorders.RecordPresenceAsync;
+    // The talk's clock: an explicit Start from the remote or the HUD, or closing the join screen.
+    hub.OnClockStart = slug => recorders.StartClockAsync(slug, DateTimeOffset.UtcNow);
+    recorders.CurrentPage = hub.CurrentPage;
     recorders.OnSessionChanged = session => hub.NotifySessionAsync(session);
     app.Services.GetRequiredService<Podium.Web.Sync.AudienceService>().Send = (slug, target, payload) => hub.SendToAsync(slug, target, payload);
     var scopes = app.Services.GetRequiredService<IServiceScopeFactory>();
     hub.ResolveLiveSession = async slug =>
     {
         await using var scope = scopes.CreateAsyncScope();
-        return await scope.ServiceProvider.GetRequiredService<SessionService>().GetLiveAsync(slug);
+        var live = await scope.ServiceProvider.GetRequiredService<SessionService>().GetLiveAsync(slug);
+        // A session that was live before a restart keeps recording (and can still start its clock).
+        if (live is not null) recorders.Attach(live);
+        return live;
     };
 }
 app.Lifetime.ApplicationStopping.Register(() => app.Logger.LogInformation("Podium is shutting down (graceful stop requested)"));
@@ -510,7 +517,7 @@ if (app.Environment.IsDevelopment() && config.GetValue<bool>("Auth:AllowDevLogin
         const string slug = "fixture-deck";
         const string talkId = "fixture-slides-fixture";
         await sources.UpsertAsync(new Source { Id = "fixture/slides", Owner = "fixture", Repo = "slides", Trusted = true, LastSeenSha = new string('a', 40) }, ct);
-        async Task SeedSiteAsync(string deckSlug, string textJson)
+        async Task SeedSiteAsync(string deckSlug, string textJson, string? joinBoxes = null)
         {
             var dir = (await local.CreateUploadUriAsync(deckSlug, Podium.Web.Storage.FixtureDeck.BuildId, TimeSpan.FromMinutes(5), ct)).LocalPath;
             Directory.CreateDirectory(Path.Combine(dir, "site", "pages"));
@@ -518,16 +525,20 @@ if (app.Environment.IsDevelopment() && config.GetValue<bool>("Auth:AllowDevLogin
             for (var p = 1; p <= Podium.Web.Storage.FixtureDeck.Pages; p++)
                 await File.WriteAllBytesAsync(Path.Combine(dir, "site", "pages", $"{p:000}.jpg"), Podium.Web.Storage.FixtureDeck.PageJpeg, ct);
             await File.WriteAllTextAsync(Path.Combine(dir, "site", "pages", "index.json"), Podium.Web.Storage.FixtureDeck.PagesJson, ct);
-            // Slide sheet (one tile per page) and per-slide previews so the remote's slides and go-to grid have something to show.
+            // Slide sheet (one tile per page) and per-slide previews so the remote's slides and go-to grid have something
+            // to show; "join" is where the builder found Podium's placeholder QR on a page (a join slide you designed).
             await File.WriteAllBytesAsync(Path.Combine(dir, "slides.jpg"), Podium.Web.Storage.FixtureDeck.PageJpeg, ct);
-            await File.WriteAllTextAsync(Path.Combine(dir, "slides.json"), $$"""{"count":{{Podium.Web.Storage.FixtureDeck.Pages}},"cols":{{Podium.Web.Storage.FixtureDeck.Pages}},"rows":1,"cellWidth":320,"cellHeight":180,"previewWidth":960}""", ct);
+            await File.WriteAllTextAsync(Path.Combine(dir, "slides.json"), $$"""{"count":{{Podium.Web.Storage.FixtureDeck.Pages}},"cols":{{Podium.Web.Storage.FixtureDeck.Pages}},"rows":1,"cellWidth":320,"cellHeight":180,"previewWidth":960""" + (joinBoxes is null ? "" : $",\"join\":{joinBoxes}") + "}", ct);
             Directory.CreateDirectory(Path.Combine(dir, "previews"));
             for (var p = 1; p <= Podium.Web.Storage.FixtureDeck.Pages; p++)
                 await File.WriteAllBytesAsync(Path.Combine(dir, "previews", $"{p:000}.jpg"), Podium.Web.Storage.FixtureDeck.PageJpeg, ct);
             await File.WriteAllTextAsync(Path.Combine(dir, "notes.json"), "[{\"index\":1,\"title\":\"One\",\"note\":\"First note\"},{\"index\":2,\"title\":\"Two\",\"note\":\"Second note\"},{\"index\":3,\"title\":\"Three\",\"note\":null}]", ct);
             await File.WriteAllTextAsync(Path.Combine(dir, "text.json"), textJson, ct);
         }
-        await SeedSiteAsync(slug, "[{\"index\":1,\"title\":\"One\",\"text\":\"fixture slide one\"},{\"index\":2,\"title\":\"Two\",\"text\":\"fixture slide two about the sync relay\"},{\"index\":3,\"title\":\"Three\",\"text\":\"fixture slide three\"}]");
+        // The main deck's slide 3 is a join slide designed in the deck (the placeholder QR on its right); the workshop
+        // variant has none, so it shows Podium's join screen.
+        await SeedSiteAsync(slug, "[{\"index\":1,\"title\":\"One\",\"text\":\"fixture slide one\"},{\"index\":2,\"title\":\"Two\",\"text\":\"fixture slide two about the sync relay\"},{\"index\":3,\"title\":\"Three\",\"text\":\"fixture slide three\"}]",
+            joinBoxes: "[{\"slide\":3,\"x\":0.6,\"y\":0.2,\"w\":0.3,\"h\":0.5333}]");
         // A second deck in the same folder: the talk's workshop variant (slide two reworded, so the compare view has a difference to show).
         await SeedSiteAsync($"{slug}-workshop", "[{\"index\":1,\"title\":\"One\",\"text\":\"fixture slide one\"},{\"index\":2,\"title\":\"Two\",\"text\":\"fixture slide two about the sync hub\"},{\"index\":3,\"title\":\"Three\",\"text\":\"fixture slide three\"}]");
         foreach (var (deckSlug, variant, entry, saved) in new[] { (slug, (string?)null, "slides.pdf", new DateTimeOffset(2025, 5, 10, 9, 0, 0, TimeSpan.Zero)), ($"{slug}-workshop", "workshop", "slides.workshop.pdf", new DateTimeOffset(2024, 8, 20, 9, 0, 0, TimeSpan.Zero)) })
@@ -539,6 +550,8 @@ if (app.Environment.IsDevelopment() && config.GetValue<bool>("Auth:AllowDevLogin
                 AuthoredAt = saved, DocumentCreatedAt = saved.AddMonths(-3), LastCommitAt = new DateTimeOffset(2026, 10, 6, 0, 0, 0, TimeSpan.Zero),
                 Visibility = Visibility.Public, CurrentBuildId = Podium.Web.Storage.FixtureDeck.BuildId, LatestSuccessfulBuildId = Podium.Web.Storage.FixtureDeck.BuildId, LatestBuildId = Podium.Web.Storage.FixtureDeck.BuildId, LatestBuildStatus = BuildStatus.Succeeded,
                 CurrentHasNotes = true, CurrentHasText = true, CurrentHasSlideSheet = true, CurrentSlideCount = Podium.Web.Storage.FixtureDeck.Pages, LastCommitSha = new string('a', 40),
+                // The workshop's own links (resources: in .podium.yml), shown after the talk's.
+                Resources = variant is null ? [] : [new Resource("Workshop exercises", "https://example.test/workshop/exercises", "start here")],
             }, ct);
             await builds.UpsertAsync(new Build { Id = Podium.Web.Storage.FixtureDeck.BuildId, DeckSlug = deckSlug, Sha = new string('a', 40), Status = BuildStatus.Succeeded, HasSite = true, HasNotes = true, HasText = true, HasSlideSheet = true, SlideCount = Podium.Web.Storage.FixtureDeck.Pages, FinishedAt = DateTimeOffset.UtcNow, StartedAt = DateTimeOffset.UtcNow.AddSeconds(-20) }, ct);
             access.Invalidate(deckSlug);
@@ -549,7 +562,8 @@ if (app.Environment.IsDevelopment() && config.GetValue<bool>("Auth:AllowDevLogin
         {
             Id = talkId, LocalId = "fixture", SourceId = "fixture/slides", Path = "fixture", Title = "The fixture talk", Level = "intermediate", Durations = [45, 60], Status = "available", Public = true, Tags = ["fixture", "testing"],
             Abstract = "Three slides that exercise **every** feature of Podium: the pages viewer, the sync relay and the phone remote.\n\nThe second paragraph is only in the long abstract.",
-            Parts = [new TalkPart("Short abstract", "Three slides that exercise every feature of Podium."), new TalkPart("Outline", "- Pages\n- Sync\n- Remote"), new TalkPart("Takeaways", "- Smoke tests are decks too")],
+            Parts = [new TalkPart("Short abstract", "Three slides that exercise every feature of Podium."), new TalkPart("Outline", "- Pages\n- Sync\n- Remote"), new TalkPart("Takeaways", "- Smoke tests are decks too"),
+                new TalkPart("Resources", "- [Fixture repository](https://github.com/fixture/slides): the slides and every demo\n- Smoke docs: https://example.test/docs/smoke")],
             DeckSlugs = [slug, $"{slug}-workshop"], LastCommitAt = DateTimeOffset.UtcNow.AddDays(-3),
             Submissions =
             [

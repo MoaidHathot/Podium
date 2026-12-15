@@ -95,7 +95,9 @@ while the session is live. Ending the session revokes both, and every socket adm
 (code 4410) so the room's screens show "this session has ended" at once; revoking any share link closes its sockets
 the same way. Codes and deck entry are rate limited per client address at 300/min so a conference room behind one
 NAT fits; the link ids themselves are 144-bit random. View tokens on the external origin name the link that admitted
-the viewer, so a revoked link ends that access immediately rather than at the token's 12-hour expiry.
+the viewer, so a revoked link ends that access immediately rather than at the token's 12-hour expiry. `/j` is the
+page where the room types a code (`/j?code=abc234` redirects to `/j/ABC-234`); it is what the join QR opens before a
+session is live, so a rehearsed join screen leads somewhere sensible without admitting anyone.
 
 ## Sync protocol (v3)
 
@@ -104,9 +106,12 @@ Every deck window and the phone remote talk to `/ws/sync/{slug}`. The server dec
 view), `play` (a deck window such as the projector) or `remote` (the phone). Commands that must run exactly once
 (`nav`, `pointer`, `timer`) are delivered to the *primary* deck window only: the presenter view when one is
 connected, otherwise the longest-connected play window; everything else follows through the relayed shared state.
-The blackout (`screen`) is replayed to every newcomer and each window decides whether to go dark (deck windows do,
-the presenter view and the remote do not). Session start/plan/end are pushed as `session` messages (full details to
-presenters, a live flag to viewers), so nothing polls.
+The presenter's `screen` (blackout, message or the join screen) is replayed to every newcomer and each window decides
+what to show: deck windows go dark, presenting deck windows (the projector) show the join screen, the presenter view
+and the remote do neither, and the room's phones keep their slides under a join screen. Session start/plan/end and
+the talk clock starting are pushed as `session` messages (full details to presenters, a live flag to viewers), so
+nothing polls. `{"t":"clock","op":"start"}` from a presenting socket starts the live session's talk clock, and so
+does closing the join screen (`screen` back to `none`; switching to a blackout does not).
 
 Who provides the window side:
 
@@ -124,11 +129,18 @@ only), 200 sockets per room, 256 KB per message.
 
 ## Live sessions and the deploy guard
 
+Going live opens the room (`StartedAt`); the talk's clock (`ClockStartedAt`) starts with the talk: the first step
+forward reported by a presenting window (a slide or a click), leaving the deck's join slide, closing the join screen,
+or an explicit Start (remote, HUD, `startClock: true` on `POST /api/decks/{slug}/sessions`). Stepping onto the join
+slide or back to the title is the room settling in. The countdown, the pace indicator, the recap's duration and
+seconds per slide, the overtime end and the minimum length for attaching a recap to an event all run from the clock
+(from going live when the talk never began). A server restart re-attaches the recorder of a session that was live.
+
 A live session can ask Podium to hold its own deployments (per session, off by default). The workflow polls
 `/healthz/live` and waits up to `DEPLOY_GUARD_MAX_WAIT_MINUTES` (repository variable, default 45; `0` disables), or
 deploys immediately with the `force` input. Sessions end by themselves when no presenter has been connected for 15
-minutes, 30 minutes past the planned length, or after 4 hours, so a forgotten session never blocks for long. Deck
-builds are never affected by the guard.
+minutes, 30 minutes past the planned length (counted from the talk's clock), or 4 hours after going live, so a
+forgotten session never blocks for long. Deck builds are never affected by the guard.
 
 ## Audit trail, sessions and devices
 
@@ -163,6 +175,34 @@ slide or open the overview (default no; looking back is always allowed). The ser
 URLs and announces the locks on the `live-ui.js` script tag (`data-locks`); the addon and the pages/presenterm
 adapters enforce them for in-app navigation and explain with a toast. Courtesy locks only: the slides are part of
 the bundle, so a determined viewer can still read them; notes are kept away by the notes-free build.
+
+## Join screen
+
+`/d/{slug}/join.json` feeds the projector's join screen (<kbd>Shift</kbd>+<kbd>J</kbd> on a presenting deck window;
+`screen` mode `join` from the remote or the HUD), the deck's own join placeholders and the room's *Links* sheet. It
+follows the deck's access rules like `session.json`: presenters get the code, the join URL and QR, the join slide and
+the placeholder boxes; everyone else who may open the deck gets only the title, the speaker, the resources and the
+talk page. It is not rate limited (a room behind one address loads it within seconds; viewers spread their requests
+over 2.5 s once the session is live), talk and speaker are cached for 30 s, and the build's join facts once per build.
+Like the other presenter tools it stays off the external origin.
+
+- **QR codes**: `qr.svg?join=1` is presenter-only and never cached; before going live it encodes `/j`. `?talk=1` is
+  the talk's public page (public, non-draft talks only) and `?resource=N` the Nth resource; both follow the deck's
+  access rules and disappear when the deck turns them off.
+- **Resources** merge the talk's `## Resources` (abstract.md), the deck's `resources:` (.podium.yml) and the matching
+  event's `## Resources` (a submission dated within a day of the session, accepted, submitted or delivered, naming
+  this deck or none), first URL wins, http/https only, at most 12; the projector lists five, the phones all of them.
+  `join:` in .podium.yml (or *Share → Join screen*) turns resources, the talk-page QR and the speaker on or off.
+- **Designed join slides**: Slidev's `notes.mjs` flags the slide whose frontmatter says `podium: join` (else the
+  first containing `data-podium="qr"` or `"join"`) as `podium: "join"` in notes.json; `live-ui.js` fills every
+  `[data-podium]` element (`qr`, `code`, `url`, `title`, `resources`, `talk-qr`, `join`) on presenting windows only
+  and refills them when the session changes. For PowerPoint and PDF the builder renders each page in grayscale at
+  1280 px (`pdftoppm -gray`) and `lib/placeholders.mjs` (jsQR) looks for QR codes that decode to `…/j#podium`, the
+  image served at `/j/placeholder.png|svg`. Two codes of the same size side by side defeat jsQR's finder, so a page
+  that shows a finder pattern but yields no code is scanned again in overlapping halves, quadrants and thirds. Found
+  boxes (fractions of the page, quiet zone included) go into slides.json as `join: [{slide,x,y,w,h}]`, and the pages
+  viewer covers them with the live QR on presenting windows. The join slide is recorded on the session when it
+  starts, so stepping onto it does not start the talk's clock.
 
 ## Live state on owner pages
 
@@ -389,7 +429,7 @@ existing image, so web-only deploys do not rebuild decks. Which decks a builder 
 `builder/fingerprint.mjs` lists the files that build each kind (common: orchestrator, `lib/shared.mjs`, annotations,
 sheet, package files, Dockerfile, entrypoint; Slidev: `kinds/slidev.mjs`, `notes.mjs`, `thumb.mjs`, `addon/`;
 presenterm: `kinds/presenterm.mjs`, `lib/images.mjs`, `thumb.mjs`; PowerPoint/PDF: `kinds/files.mjs`, `lib/docdates.mjs`,
-`lib/zip.mjs`; static: `kinds/static.mjs`, `thumb.mjs`) and hashes them. `deploy.yml` puts the result on the builder job
+`lib/zip.mjs`, `lib/placeholders.mjs`; static: `kinds/static.mjs`, `thumb.mjs`) and hashes them. `deploy.yml` puts the result on the builder job
 as `PODIUM_BUILDER_FINGERPRINTS=slidev=...,presenterm=...`; the web app reads it from the job template, stamps every
 build with the version of its kind (`slidev=1d6a...`) and rebuilds a deck on the hourly check (or at start) only when
 that version changed. A builder without the variable falls back to the image reference for every kind. The unit test
