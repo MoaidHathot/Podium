@@ -1,15 +1,16 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
-import { isPlaceholder, parsePgm, findOnPage, findInDir, hasFinderRuns } from '../lib/placeholders.mjs';
+import { isPlaceholder, parsePgm, findOnPage, findInDir, hasFinderRuns, candidatePages, pageRuns, scanPdf } from '../lib/placeholders.mjs';
 import { PLACEHOLDER, DECK, RESOURCE, JOIN_PAGE } from './fixtures/qr-codes.mjs';
 
-const builder = join(dirname(fileURLToPath(import.meta.url)), '..');
+const here = dirname(fileURLToPath(import.meta.url));
+const builder = join(here, '..');
 const jsQR = createRequire(import.meta.url)('jsqr');
 
 /** A blank grayscale page, as `pdftoppm -gray -scale-to-x 1280` renders a 16:9 slide. */
@@ -155,18 +156,111 @@ test('a placeholder a tenth of the slide wide, at a fractional position with sof
   assertCovers(boxes[0], page, 1100.3, 560.6, 128);
 });
 
-test('pages are numbered in file order and the command prints the boxes as one JSON line', () => {
+test('slides are the page numbers in pdftoppm\'s file names, and the command prints the boxes as one JSON line', () => {
   const dir = mkdtempSync(join(tmpdir(), 'podium-ph-'));
   try {
+    // Only some pages rendered (pdftoppm -f/-l keeps the page number in the name, padded to the document's length).
     writeFileSync(join(dir, 'p-01.pgm'), pgm(blank()));
     writeFileSync(join(dir, 'p-02.pgm'), pgm(paste(blank(), DECK, 100, 100, 300)));
     writeFileSync(join(dir, 'p-03.pgm'), pgm(paste(blank(), PLACEHOLDER, 700, 200, 360), 'join slide'));
     writeFileSync(join(dir, 'p-10.pgm'), pgm(paste(blank(), PLACEHOLDER, 40, 40, 300)));
     writeFileSync(join(dir, 'notes.txt'), 'not a page');
     const found = findInDir(dir);
-    assert.deepEqual(found.map((f) => f.slide), [3, 4]);
+    assert.deepEqual(found.map((f) => f.slide), [3, 10]);
     const out = execFileSync(process.execPath, [join(builder, 'lib', 'placeholders.mjs'), dir], { encoding: 'utf8' });
     assert.deepEqual(JSON.parse(out.trim().split('\n').pop()), { join: found });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// What `pdfimages -list` prints (poppler 24), on a 960 x 540 pt deck.
+const LIST = `page   num  type   width height color comp bpc  enc interp  object ID x-ppi y-ppi size ratio
+--------------------------------------------------------------------------------------------
+   1     0 image    1920  1080  rgb     3   8  jpeg   no        12  0   144   144  245K 4.0%
+   2     1 image      64    64  rgb     3   8  image  no        15  0   154   154  1.2K 9.8%
+   2     2 smask      64    64  gray    1   8  image  no        15  0   154   154  120B 2.9%
+   3     3 image     888   888  gray    1   8  image  no        18  0   224   224 9.1K 1.2%
+   4     4 image     640   360  rgb     3   8  jpeg   no        21  0    72    72   30K 4.3%
+   5     5 stencil   512   512  -       1   1  image  no        24  0   150   150 3.2K 1.3%
+   6     6 image     900   880  gray    1   8  image  no        27  0   300   300 2.0K 0.3%
+   7     7 image     888   888  gray    1   8  image  no        18  0  2000  2000 9.1K 1.2%
+`;
+
+test('candidate pages show a square picture big enough to be the placeholder', () => {
+  // Photo (1), small logo and its soft mask (2), wide picture (4) and the placeholder drawn tiny (7) are not candidates;
+  // the placeholder (3), a stencil image (5) and a nearly square picture (6) are.
+  assert.deepEqual(candidatePages(LIST, 960), [3, 5, 6]);
+  // Without the page size, only the shape and pixel size count.
+  assert.deepEqual(candidatePages(LIST, 0), [2, 3, 5, 6, 7]);
+  assert.deepEqual(candidatePages('', 960), []);
+  assert.deepEqual(candidatePages('garbage\n1 2 3', 960), []);
+  assert.deepEqual(pageRuns([1, 2, 3, 7, 9, 10]), [[1, 3], [7, 7], [9, 10]]);
+  assert.deepEqual(pageRuns([]), []);
+});
+
+/** A stand-in for poppler: pdfinfo, pdfimages -list and pdftoppm writing PGM pages with `paint(page)` on them. */
+function fakePoppler(dir, { pages, list, paint, noPdfimages = false }) {
+  const calls = [];
+  const tool = (cmd, args) => {
+    calls.push([cmd, ...args]);
+    if (cmd === 'pdfinfo') return `Title:          Talk\nPages:          ${pages}\nPage size:      960 x 540 pts (...)\n`;
+    if (cmd === 'pdfimages') { if (noPdfimages) throw new Error('spawnSync pdfimages ENOENT'); return list; }
+    if (cmd === 'pdftoppm') {
+      const f = args.indexOf('-f'), l = args.indexOf('-l');
+      const first = f < 0 ? 1 : Number(args[f + 1]), last = l < 0 ? pages : Number(args[l + 1]);
+      for (let p = first; p <= last; p++) writeFileSync(join(dir, `p-${String(p).padStart(String(pages).length, '0')}.pgm`), pgm(paint(p)));
+      return '';
+    }
+    throw new Error(`unexpected ${cmd}`);
+  };
+  return { tool, calls, rendered: () => calls.filter(([c]) => c === 'pdftoppm').map((c) => c.slice(1).join(' ')) };
+}
+
+test('a PDF is rendered only on its candidate pages, and the placeholder is found there', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'podium-pdf-'));
+  try {
+    const list = LIST.replace(/^ {3}3 /m, '   9 ').replace(/^ {3}6 /m, '  10 ').replace(/^ {3}5 /m, '   4 '); // candidates 4, 9, 10
+    const poppler = fakePoppler(dir, { pages: 12, list, paint: (p) => (p === 9 ? paste(blank(), PLACEHOLDER, 760, 170, 380) : paste(blank(), DECK, 100, 100, 300)) });
+    const r = scanPdf('deck.pdf', dir, poppler.tool);
+    assert.deepEqual(poppler.rendered(), ['-gray -scale-to-x 1280 -scale-to-y -1 -f 4 -l 4 deck.pdf ' + join(dir, 'p'), '-gray -scale-to-x 1280 -scale-to-y -1 -f 9 -l 10 deck.pdf ' + join(dir, 'p')]);
+    assert.equal(r.pages, 12);
+    assert.equal(r.scanned, 3);
+    assert.deepEqual(r.join.map((b) => b.slide), [9]);
+    assertCovers(r.join[0], blank(), 760, 170, 380);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a PDF without a square picture renders nothing; without pdfimages every page is scanned', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'podium-pdf-'));
+  try {
+    const none = fakePoppler(dir, { pages: 30, list: LIST.split('\n').filter((l) => !/^\s+[3567] /.test(l)).join('\n'), paint: () => blank() });
+    assert.deepEqual(scanPdf('deck.pdf', dir, none.tool), { join: [], scanned: 0, pages: 30 });
+    assert.deepEqual(none.rendered(), []);
+    const blind = fakePoppler(dir, { pages: 3, list: '', noPdfimages: true, paint: (p) => (p === 2 ? paste(blank(), PLACEHOLDER, 100, 100, 300) : blank()) });
+    const r = scanPdf('deck.pdf', dir, blind.tool);
+    assert.deepEqual(blind.rendered(), ['-gray -scale-to-x 1280 -scale-to-y -1 deck.pdf ' + join(dir, 'p')]);
+    assert.equal(r.scanned, 3);
+    assert.deepEqual(r.join.map((b) => b.slide), [2]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// The real tools on a real PDF (Chromium-printed, 960 x 540 pt): a text slide, a small square logo, the placeholder PNG
+// placed at 760,170 (380 px square on a 1280 x 720 layout) on slide 3, and a wide picture. CI installs poppler-utils.
+const hasPoppler = !spawnSync('pdfimages', ['-v']).error;
+test('with poppler, only the slide holding the placeholder picture is rendered, and its box is where it was placed', { skip: hasPoppler ? false : 'poppler-utils is not installed' }, () => {
+  const dir = mkdtempSync(join(tmpdir(), 'podium-pdf-'));
+  try {
+    const out = execFileSync(process.execPath, [join(builder, 'lib', 'placeholders.mjs'), '--pdf', join(here, 'fixtures', 'join-slide.pdf'), dir], { encoding: 'utf8' });
+    const r = JSON.parse(out.trim().split('\n').pop());
+    assert.equal(r.pages, 4);
+    assert.equal(r.scanned, 1, JSON.stringify(r));
+    assert.deepEqual(r.join.map((b) => b.slide), [3]);
+    assertCovers(r.join[0], blank(), 760, 170, 380);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

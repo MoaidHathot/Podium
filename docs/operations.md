@@ -178,7 +178,7 @@ the bundle, so a determined viewer can still read them; notes are kept away by t
 
 ## Join screen
 
-`/d/{slug}/join.json` feeds the projector's join screen (<kbd>Shift</kbd>+<kbd>J</kbd> on a presenting deck window;
+`/d/{slug}/join.json` feeds the projector's join screen (<kbd>Q</kbd> on a presenting deck window;
 `screen` mode `join` from the remote or the HUD), the deck's own join placeholders and the room's *Links* sheet. It
 follows the deck's access rules like `session.json`: presenters get the code, the join URL and QR, the join slide and
 the placeholder boxes; everyone else who may open the deck gets only the title, the speaker, the resources and the
@@ -196,14 +196,17 @@ Like the other presenter tools it stays off the external origin.
 - **Designed join slides**: Slidev's `notes.mjs` flags the slide whose frontmatter says `podium: join` (else the
   first containing `data-podium="qr"` or `"join"`) as `podium: "join"` in notes.json; `live-ui.js` fills every
   `[data-podium]` element (`qr`, `code`, `url`, `title`, `resources`, `talk-qr`, `join`) on presenting windows only
-  and refills them when the session changes. For PowerPoint and PDF the builder renders each page in grayscale at
-  1280 px (`pdftoppm -gray`) and `lib/placeholders.mjs` (jsQR) looks for QR codes that decode to `…/j#podium`, the
-  image served at `/j/placeholder.png|svg`. A cheap pass first looks for a QR finder pattern on each page, so most
-  slides are never scanned by jsQR (a few milliseconds a page). Two codes of the same size side by side defeat jsQR's
-  finder, so a page that shows a finder pattern but yields no code is scanned again in overlapping halves, quadrants
-  and thirds. Found boxes (fractions of the page, quiet zone included) go into slides.json as
-  `join: [{slide,x,y,w,h}]`, and the pages viewer covers them with the live QR on presenting windows. The join slide
-  is recorded on the session when it starts, so stepping onto it does not start the talk's clock.
+  and refills them when the session changes. For PowerPoint and PDF, `lib/placeholders.mjs --pdf` (as the deck user)
+  lists each page's pictures without rendering anything (`pdfimages -list`); only pages showing a square raster image
+  placed at least 8% of the page wide are rendered in grayscale at 1280 px (`pdftoppm -gray -f/-l`) and scanned with
+  jsQR for QR codes that decode to `…/j#podium`, the image served at `/j/placeholder.png` (an SVG placed in a slide can
+  become vector shapes in the PDF, so slides use the PNG; without pdfimages every page is rendered). On those pages a
+  cheap pass looks for a QR finder pattern first, so pictures without one are never scanned by jsQR. Two codes of the
+  same size side by side defeat jsQR's finder, so a page that shows a finder pattern but yields no code is scanned
+  again in overlapping halves, quadrants and thirds. The detector prints how many pages it scanned of how many, and
+  found boxes (fractions of the page, quiet zone included) go into slides.json as `join: [{slide,x,y,w,h}]`; the pages
+  viewer covers them with the live QR on presenting windows. The join slide is recorded on the session when it
+  starts, so stepping onto it does not start the talk's clock.
 
 ## Live state on owner pages
 

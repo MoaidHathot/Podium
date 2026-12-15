@@ -58,7 +58,7 @@
 /* Blackout / message raised from the remote (deck windows and viewers; never the presenter view). */
 #podium-screen { position: absolute; inset: 0; z-index: 1; background: #000; color: #ddd; display: flex; align-items: center; justify-content: center; padding: 8vw; text-align: center; font: 500 clamp(20px, 4vw, 48px)/1.3 ui-sans-serif, system-ui, sans-serif; pointer-events: auto; cursor: default; }
 
-/* Join screen on the projector (Shift+J, Join on the remote or in the HUD): the room's way in, scaled to the window and
+/* Join screen on the projector (Q, Join on the remote or in the HUD): the room's way in, scaled to the window and
    centred as one composition. Without links beside it the code sits next to the QR; with them it goes under the QR,
    in a column as wide as the QR, sized to that column (container units) so no code or link ever runs into the links. */
 #podium-joinscreen { position: absolute; inset: 0; z-index: 1; display: flex; align-items: center; justify-content: center; padding: 4vmin 5vmin; overflow: auto; background: radial-gradient(120% 120% at 15% 0%, #1b2436 0%, #0b0d12 62%); color: #e6e9f0; pointer-events: auto; cursor: default; }

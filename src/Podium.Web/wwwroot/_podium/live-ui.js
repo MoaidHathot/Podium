@@ -1,7 +1,7 @@
 // Podium live UI, injected into every served deck next to live.js. Draws everything the room and the presenter see
 // inside a deck window: the live pill (follow / browse freely / jump to live), the presenter HUD in the Slidev
 // presenter view (watching count, session countdown, join code and QR, go live / end), the blackout and message
-// overlay raised from the phone, the join screen (QR, code, link, speaker and resources; Shift+J), the deck's own
+// overlay raised from the phone, the join screen (QR, code, link, speaker and resources; Q), the deck's own
 // join placeholders (<div data-podium="qr"> and friends, filled live), the laser dot for decks Slidev does not render
 // itself, toasts, and the "session has ended" screen. It talks to the deck through the bridge (window.__podium) set up
 // by the Slidev addon or by the server-served adapters (bridge.js + pages.js / presenterm.js), so UI changes never
@@ -145,7 +145,7 @@
         clock: el('span', { class: 'podium-clock', hidden: true }),
         start: el('button', { type: 'button', class: 'podium-btn', text: 'Start clock', hidden: true, title: 'The countdown starts with your first step forward; start it now instead' }),
         code: el('button', { type: 'button', class: 'podium-code', hidden: true, title: 'Show the join code and QR for the room' }),
-        join: el('button', { type: 'button', class: 'podium-btn', text: 'Join screen', hidden: cfg.external, title: 'Show the QR, code and links on the projector (Shift+J)' }),
+        join: el('button', { type: 'button', class: 'podium-btn', text: 'Join screen', hidden: cfg.external, title: 'Show the QR, code and links on the projector (Q)' }),
         golive: el('button', { type: 'button', class: 'podium-btn podium-primary', text: 'Go live', hidden: true }),
         end: el('button', { type: 'button', class: 'podium-btn podium-danger', text: 'End', hidden: true, title: 'End the live session' }),
         remote: el('button', { type: 'button', class: 'podium-btn', text: 'Remote', hidden: cfg.external, title: 'Open the phone remote: scan the QR with your phone' }),
@@ -473,8 +473,9 @@
     // Page images load after the slide changes; place the overlay once the new one has its size.
     document.addEventListener('load', function (e) { if (e.target && e.target.classList && e.target.classList.contains('pp-slide')) renderImagePlaceholders(); }, true);
 
-    // ---- The Join shortcut: Shift+J on a presenting window, Join in the HUD and on the remote. With a join slide
-    // (marked podium: join, or found by its placeholder QR) it goes there and back; otherwise it raises the join screen.
+    // ---- The Join shortcut: Q (for QR) on a presenting window, Join in the HUD and on the remote. Q is free in the
+    // browsers, in Slidev and in Vimium (which takes J and K for tabs). With a join slide (marked podium: join, or found
+    // by its placeholder QR) it goes there and back; otherwise it raises the join screen.
     function toggleJoin() {
       if (!bridge.canSend) return;
       var js = joinSlide();
@@ -496,7 +497,7 @@
     document.addEventListener('keydown', function (e) {
       if (!bridge.canSend || e.altKey || e.ctrlKey || e.metaKey || e.defaultPrevented) return;
       var t = e.target; if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable)) return;
-      if (e.key === 'J' && e.shiftKey) { e.preventDefault(); toggleJoin(); }
+      if (e.key === 'q' || e.key === 'Q') { e.preventDefault(); toggleJoin(); }
       else if (e.key === 'Escape' && joinEl) setScreen('none');
     });
 

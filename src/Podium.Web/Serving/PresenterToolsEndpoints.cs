@@ -18,7 +18,7 @@ namespace Podium.Web.Serving;
 ///   /d/{slug}/join.json   the join screen's content (code for presenters; title, speaker, resources for everyone)
 ///   /d/{slug}/slides.jpg  all slides tiled into one image (+ /slides.json geometry); follows the site's visibility
 ///   /d/{slug}/_podium/previews/{n}.jpg  one slide at 960 px for the remote's current/next view; presenters only
-///   /j, /j/{code}         the room types a code / follows a join link; /j/placeholder.svg|png for designed slides
+///   /j, /j/{code}         the room types a code / follows a join link; /j/placeholder.png for designed slides (and .svg)
 /// </summary>
 public static class PresenterToolsEndpoints
 {
@@ -478,7 +478,7 @@ public static class PresenterToolsEndpoints
                 <details class="aud-history" id="aud-history" hidden><summary id="aud-history-summary">Earlier polls</summary><ul id="aud-history-list"></ul></details>
                 <ul class="aud-questions" id="aud-questions"></ul>
               </section>
-              <div class="hint" id="hint">Drives every open instance of this deck (audience view, projector). Keyboard: ← → Space, B black, G go to, J join screen, L laser, T timer, V layout.</div>
+              <div class="hint" id="hint">Drives every open instance of this deck (audience view, projector). Keyboard: ← → Space, B black, G go to, Q join screen, L laser, T timer, V layout.</div>
             </main>
             <div class="locked" id="locked" hidden>
               <div class="locked-clock" id="locked-clock"></div>

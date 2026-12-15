@@ -107,7 +107,7 @@
     else if (e.key === 'End') nav('last');
     else if (e.key === 'b' || e.key === 'B') toggleBlack();
     else if ((e.key === 'g' || e.key === 'G') && hasSheet) openGoto();
-    else if (e.key === 'j' || e.key === 'J') toggleJoin();
+    else if (e.key === 'q' || e.key === 'Q') toggleJoin();
     else if (e.key === 'l' || e.key === 'L') toggleLaser();
     else if (e.key === 't' || e.key === 'T') toggleTimer();
     else if (e.key === 'v' || e.key === 'V') setLayout(LAYOUTS[(LAYOUTS.indexOf(layout) + 1) % LAYOUTS.length]);

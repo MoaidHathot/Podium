@@ -18,7 +18,7 @@ namespace Podium.Core.Discovery;
 /// viewers:
 ///   presenterView: false   # non-presenters may open the presenter view / notes viewer
 ///   browseAhead: false     # while live, non-presenters may move past your slide
-/// join:                    # the join screen (Shift+J, or Join on the phone remote)
+/// join:                    # the join screen (Q, or Join on the phone remote)
 ///   resources: true        # list the resources below (and the talk's ## Resources)
 ///   talkPage: true         # a second QR to the talk's public page
 ///   speaker: true          # your name and photo from speaker.md

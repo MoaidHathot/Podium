@@ -42,6 +42,8 @@ jobs:
           cache: npm
           cache-dependency-path: builder/package-lock.json
       - run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Poppler, for the test that scans a real PDF the way the builder image does
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends poppler-utils
       - name: Syntax-check builder scripts
         run: |
           for f in build.mjs thumb.mjs notes.mjs sheet.mjs fingerprint.mjs kinds/*.mjs lib/*.mjs; do node --check "$f"; done

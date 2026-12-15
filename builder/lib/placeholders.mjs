@@ -1,12 +1,16 @@
 // Finds Podium's placeholder QR on rendered pages. Authors of PowerPoint and PDF decks put the image from
 // /j/placeholder.png on a slide, any size, anywhere; while presenting, the viewer covers it with the live join QR.
-// Runs as the deck user on grayscale page renders (pdftoppm -gray writes binary PGM), so no image decoder is needed;
-// jsQR does the finding and decoding.
-//   node lib/placeholders.mjs <dir>   prints {"join":[{"slide":n,"x":..,"y":..,"w":..,"h":..}]} (fractions of the page)
+// Runs as the deck user. Only pages that show a square picture are rendered (`pdfimages -list` says which, without
+// rendering anything), in grayscale (pdftoppm -gray writes binary PGM, so no image decoder is needed), and jsQR does the
+// finding and decoding.
+//   node lib/placeholders.mjs --pdf <deck.pdf> <work-dir>
+//       prints {"join":[{"slide":n,"x":..,"y":..,"w":..,"h":..}],"scanned":n,"pages":n} (boxes as fractions of the page)
+//   node lib/placeholders.mjs <dir-of-pgm-pages>   scans pages rendered already
 import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
+import { execFileSync } from 'node:child_process';
 
 const require = createRequire(import.meta.url);
 
@@ -153,20 +157,76 @@ export function findOnPage(width, height, gray, jsQR = loadJsQR()) {
 
 const round = (v) => Math.round(v * 10000) / 10000;
 
-/** Every page in `dir` (pdftoppm's p-1.pgm, p-01.pgm, ...; slide numbers follow the file order). */
+/**
+ * Every page in `dir`. pdftoppm names them <prefix>-<page number>.pgm (padded), which is the slide number, also when
+ * only some pages were rendered; a file without a number takes its place in the file order.
+ */
 export function findInDir(dir, jsQR = loadJsQR()) {
   const files = readdirSync(dir).filter((f) => /\.pgm$/i.test(f)).sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
   const found = [];
   files.forEach((f, i) => {
     const page = parsePgm(readFileSync(join(dir, f)));
     if (!page) return;
-    for (const box of findOnPage(page.width, page.height, page.gray, jsQR)) found.push({ slide: i + 1, ...box });
+    const numbered = /-(\d+)\.pgm$/i.exec(f);
+    const slide = numbered ? Number(numbered[1]) : i + 1;
+    for (const box of findOnPage(page.width, page.height, page.gray, jsQR)) found.push({ slide, ...box });
   });
   return found;
 }
 
+/**
+ * Pages that could hold the placeholder, from `pdfimages -list` (page num type width height color comp bpc enc interp
+ * object ID x-ppi y-ppi size ratio): a raster image about as wide as it is high, at least 48 px, and placed at least 8%
+ * of the page wide when the page width is known (a tenth is the documented minimum). Photos, logos and icons are not
+ * candidates, so most decks render no page at all.
+ */
+export function candidatePages(list, pageWidthPts = 0) {
+  const pages = new Set();
+  for (const line of String(list || '').split(/\r?\n/)) {
+    const c = line.trim().split(/\s+/);
+    if (c.length < 14 || !/^\d+$/.test(c[0]) || (c[2] !== 'image' && c[2] !== 'stencil')) continue;
+    const page = Number(c[0]), w = Number(c[3]), h = Number(c[4]), xppi = Number(c[12]);
+    if (!(w >= 48 && h >= 48) || Math.abs(w - h) > 0.06 * Math.max(w, h)) continue;
+    if (pageWidthPts > 0 && xppi > 0 && (w / xppi) * 72 < 0.08 * pageWidthPts) continue;
+    pages.add(page);
+  }
+  return [...pages].sort((a, b) => a - b);
+}
+
+/** Runs of consecutive pages as [first, last], one pdftoppm call each. */
+export function pageRuns(pages) {
+  const runs = [];
+  for (const p of pages) {
+    const last = runs[runs.length - 1];
+    if (last && p === last[1] + 1) last[1] = p; else runs.push([p, p]);
+  }
+  return runs;
+}
+
+const runTool = (cmd, args) => execFileSync(cmd, args, { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, timeout: 120000, stdio: ['ignore', 'pipe', 'ignore'] });
+
+/**
+ * The placeholder boxes of a PDF (PowerPoint decks arrive converted): renders the candidate pages in grayscale at
+ * 1280 px into `dir` and scans them. Without pdfimages every page is rendered; without pdfinfo no page is ruled out by
+ * its placed size. `tool` runs a poppler command and returns its output (replaceable for tests).
+ */
+export function scanPdf(pdf, dir, tool = runTool, jsQR = undefined) {
+  let info = '';
+  try { info = tool('pdfinfo', [pdf]); } catch { /* no page size: no placement filter */ }
+  const pageWidth = Number(/^Page size:\s+([\d.]+) x/m.exec(info)?.[1]) || 0;
+  const pages = Number(/^Pages:\s+(\d+)/m.exec(info)?.[1]) || null;
+  let candidates = null;
+  try { candidates = candidatePages(tool('pdfimages', ['-list', pdf]), pageWidth); } catch { /* render every page */ }
+  if (candidates && candidates.length === 0) return { join: [], scanned: 0, pages };
+  const render = (range) => tool('pdftoppm', ['-gray', '-scale-to-x', '1280', '-scale-to-y', '-1', ...range, pdf, join(dir, 'p')]);
+  if (candidates) for (const [first, last] of pageRuns(candidates)) render(['-f', String(first), '-l', String(last)]);
+  else render([]);
+  return { join: findInDir(dir, jsQR ?? loadJsQR()).slice(0, 20), scanned: candidates ? candidates.length : pages, pages };
+}
+
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
-  const dir = process.argv[2];
-  if (!dir) { console.error('usage: node lib/placeholders.mjs <dir-of-pgm-pages>'); process.exit(2); }
-  console.log(JSON.stringify({ join: findInDir(dir).slice(0, 20) }));
+  const [first, pdf, dir] = process.argv.slice(2);
+  if (first === '--pdf' && pdf && dir) console.log(JSON.stringify(scanPdf(pdf, dir)));
+  else if (first && !first.startsWith('-')) console.log(JSON.stringify({ join: findInDir(first).slice(0, 20) }));
+  else { console.error('usage: node lib/placeholders.mjs --pdf <deck.pdf> <work-dir> | <dir-of-pgm-pages>'); process.exit(2); }
 }
