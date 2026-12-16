@@ -91,6 +91,10 @@ jobs:
       - run: node tests/smoke/smoke.mjs http://localhost:5199
       - name: Slidev routing (hash-routed decks get a real slide sheet and working path links)
         run: node tests/smoke/slidev-routing.mjs
+      - name: Slidev PDF (speaker placement and completed reveals)
+        run: |
+          sudo apt-get install -y -qq --no-install-recommends poppler-utils
+          node tests/smoke/slidev-pdf.mjs
       - name: Server log
         if: failure()
         run: tail -n 200 podium.log

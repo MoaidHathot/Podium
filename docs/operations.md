@@ -254,6 +254,18 @@ checkout (`--cone <deck folder>` for Slidev/presenterm/static decks, `--no-cone 
 decks), so an archive of a hundred presentations costs each build one file. The one-shot credential header is passed
 to the checkout too (git fetches the sparse blobs lazily) and `.git` is deleted before any deck code runs.
 
+## Slidev PDF exports
+
+`builder/kinds/slidev.mjs` preloads `addon/pdf.mjs` in the deck's `slidev export` process. Slidev uses Chromium's
+screen styles for PDF. The hook makes each printed slide an indivisible box so Chromium can't move part of a
+transformed group onto the next page. It requests `prefers-reduced-motion: reduce` before components mount and
+finishes finite CSS and Web Animations just before printing. Slidev still handles click steps and PDF links.
+
+For a component that uses JavaScript timers to reveal content, render the completed state when
+`matchMedia('(prefers-reduced-motion: reduce)').matches` is true. For asynchronous content, Slidev's
+`data-waitfor=".ready"` on a container waits for a visible descendant matching `.ready`. The regression test
+(`tests/smoke/slidev-pdf.mjs`) checks text positions and rendered pixels in an actual export using Poppler.
+
 ## Document dates and image repair
 
 PowerPoint and PDF builds report the file's own dates (`docProps/core.xml` read with `builder/lib/zip.mjs`;

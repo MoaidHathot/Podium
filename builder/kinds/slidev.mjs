@@ -36,16 +36,20 @@ export async function buildSlidev(ctx, deckDir, outDir, result) {
     else {
       // Slidev's exporter boots a Vite dev server; the first run pays for dependency optimisation and can miss
       // Playwright's fixed 30s element timeout on small machines. A second attempt reuses the warm cache.
-      const exportWithRetry = async (args, outFile) => {
+      const exportWithRetry = async (format) => {
+        const outFile = join(outDir, `deck.${format}`);
+        // Preload in the export subprocess so it resolves the same Playwright as Slidev, even for a deck with its own CLI.
+        const preload = format === 'pdf' && addonInjected ? ['--import', './.podium-addon/pdf.mjs'] : [];
+        const args = [...preload, slidevBin, 'export', entry, '--format', format, '--output', outFile, '--timeout', '120000'];
         for (let attempt = 1; attempt <= 2; attempt++) {
-          const r = await run(process.execPath, [slidevBin, 'export', entry, ...args, '--output', outFile, '--timeout', '120000'], { cwd: deckDir, allowFail: true, timeoutMs: Math.min(remainingMs(), 8 * 60 * 1000) });
+          const r = await run(process.execPath, args, { cwd: deckDir, allowFail: true, timeoutMs: Math.min(remainingMs(), 8 * 60 * 1000) });
           if (r.code === 0 && existsSync(outFile)) return true;
           if (attempt === 1) log('Export failed on first attempt; retrying once with a warm cache');
         }
         return false;
       };
       if (exportPdf) {
-        if (await exportWithRetry([], join(outDir, 'deck.pdf'))) {
+        if (await exportWithRetry('pdf')) {
           result.hasPdf = true;
           // Make Slidev's own "download PDF" button (headmatter download: true) work inside the served site.
           const name = typeof fm.exportFilename === 'string' && fm.exportFilename ? `${fm.exportFilename}.pdf` : 'slidev-exported.pdf';
@@ -53,7 +57,7 @@ export async function buildSlidev(ctx, deckDir, outDir, result) {
         } else result.warnings.push('PDF export failed (see build log)');
       }
       if (exportPptx) {
-        if (await exportWithRetry(['--format', 'pptx'], join(outDir, 'deck.pptx'))) result.hasPptx = true;
+        if (await exportWithRetry('pptx')) result.hasPptx = true;
         else result.warnings.push('PPTX export failed (see build log)');
       }
     }

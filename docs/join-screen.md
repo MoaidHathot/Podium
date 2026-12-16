@@ -127,6 +127,24 @@ layout: center
 - Push; the build marks the slide, and the deck page (*Share → Join screen → Your own join slide*) says
   *In the served build: slide N*.
 
+#### Use your “About me” slide as the reminder
+
+Keep **one bio slide**, where you want to introduce yourself. Mark it `podium: join` and put the QR, code and URL
+placeholders beside your bio. Podium uses that slide wherever it sits in the deck. It doesn't add a slide or skip
+one in the PDF: a second copy at the end will also appear in the handout.
+
+- **While people arrive:** press <kbd>Q</kbd> on the cover to show the bio and join details. Press it again to return.
+- **During the talk:** advance into the bio as usual. The join details are already visible on the projector. Use
+  **Next** to continue; <kbd>Q</kbd> here returns to the preceding slide. For a private cue, put a speaker note
+  like “Introduce myself; pause for latecomers to scan” on the slide before the bio.
+- **In the PDF and on audience phones:** keep the bio visible and hide just the live invitation. For example, wrap
+  the placeholders and their label in a `bio-join` div and add this rule to your deck's `style.css`. It reserves
+  the same space in both layouts:
+
+  ```css
+  .bio-join:not(:has([data-podium-filled])) { visibility: hidden; }
+  ```
+
 ### PowerPoint or PDF
 
 1. Download Podium's placeholder QR: the deck page, *Share → Join screen → Your own join slide → Placeholder QR
